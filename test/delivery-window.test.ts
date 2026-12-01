@@ -69,6 +69,19 @@ describe("escrow delivery observation", () => {
     await expect(monitor.next()).rejects.toMatchObject({ code: "DELIVERY_WINDOW_CLOSED", pendingRows: [0] });
   });
 
+  it("assigns each finalized delivery to the same original row when two rows are identical", async () => {
+    const client = history(104n, 2000n, 103n, [101n]);
+    let finalized = false;
+    const blockReader = client.getBlock.getMockImplementation()!;
+    client.getBlock.mockImplementation(async (arg: { blockNumber?: bigint; blockTag?: string }) =>
+      blockReader(arg.blockTag === "finalized" ? { blockNumber: finalized ? 104n : 102n } : arg));
+    const monitor = pollTransfers({ publicClient: client as any, transfers: [transfer, transfer],
+      window: { firstBlock: 100n, timestamp: 2000n, lastBlock: 103n }, pollIntervalMs: 0 });
+    await expect(monitor.next()).resolves.toMatchObject({ value: { index: 0 } });
+    finalized = true;
+    await expect(monitor.next()).rejects.toMatchObject({ code: "DELIVERY_WINDOW_CLOSED", pendingRows: [1] });
+  });
+
   it("rescans every row after finality, including an earlier observation removed by a reorg", async () => {
     const other = { ...transfer, recipientAddress: escrow };
     const client = history(104n, 2000n, 103n, []);

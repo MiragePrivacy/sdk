@@ -151,6 +151,7 @@ export async function* pollTransfers(params: {
                 // Recheck even the rows reported at the tip. Their receipts may
                 // have disappeared before finality; pendingRows must say so.
                 claimed.clear();
+                pending.clear();
                 transfers.forEach((_, i) => pending.add(i));
               } else {
                 boundary = await scanBoundary(publicClient, tip, startBlock, window);
