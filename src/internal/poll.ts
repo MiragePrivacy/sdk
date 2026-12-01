@@ -52,12 +52,16 @@ export interface DeliveryWindow {
   /** The timestamp is exclusive and the last block number is inclusive. */
   timestamp: bigint;
   lastBlock: bigint;
+  firstBlock: bigint;
 }
 
 /** Find the last eligible block even when a user reopens the transfer after
  * expiry. Ethereum's strictly increasing block timestamps give a bounded search. */
-async function scanBoundary(client: PublicClient, start: bigint, window: DeliveryWindow) {
-  const head = await client.getBlock({ blockTag: "latest" });
+type BlockClock = { number: bigint; timestamp: bigint };
+const isClosed = (block: BlockClock, window: DeliveryWindow) =>
+  block.number >= window.lastBlock || block.timestamp >= window.timestamp;
+
+async function scanBoundary(client: PublicClient, head: BlockClock, start: bigint, window: DeliveryWindow) {
   const upper = head.number < window.lastBlock ? head.number : window.lastBlock;
   if (head.timestamp < window.timestamp) {
     return { through: upper, closed: head.number >= window.lastBlock };
@@ -91,7 +95,11 @@ export async function* pollTransfers(params: {
   pollIntervalMs?: number;
   maxBlockRange?: bigint;
   signal?: AbortSignal;
-} & ({ timeout: number; window?: never } | { window: DeliveryWindow; timeout?: never })): AsyncGenerator<DeliveredTransfer> {
+} & ({ timeout: number; window?: never } | {
+  window: DeliveryWindow;
+  finalizedWindow?: (head: BlockClock) => Promise<DeliveryWindow>;
+  timeout?: never;
+})): AsyncGenerator<DeliveredTransfer, TransferEvent[]> {
   const {
     transfers,
     publicClient,
@@ -101,12 +109,16 @@ export async function* pollTransfers(params: {
     maxBlockRange = DEFAULT_MAX_BLOCK_RANGE,
   } = params;
 
-  const startBlock = params.fromBlock ?? (await publicClient.getBlockNumber());
+  let window = params.window;
+  const first = (bound: bigint) => params.fromBlock !== undefined && params.fromBlock > bound ? params.fromBlock : bound;
+  let startBlock = window ? first(window.firstBlock) : params.fromBlock ?? await publicClient.getBlockNumber();
+  let finalBoundary: Awaited<ReturnType<typeof scanBoundary>> | undefined;
   if (maxBlockRange <= 0n) throw new RangeError("maxBlockRange must be positive");
   const deadline = timeout === undefined ? undefined : Date.now() + timeout;
 
   const pending = new Set(transfers.map((_, i) => i));
   const claimed = new Set<string>();
+  const observed = new Map<number, TransferEvent>();
   // Per-row scan cursors, so each poll resumes where the last one stopped
   // instead of re-walking the whole range. A transfer resumed long after its
   // deploy starts far behind the head and catches up across several ticks.
@@ -120,9 +132,33 @@ export async function* pollTransfers(params: {
       throw new TransferTimeoutError(timeout);
     }
     let boundary: Awaited<ReturnType<typeof scanBoundary>> | undefined;
-    if (params.window) {
+    if (params.window && window) {
       try {
-        boundary = await scanBoundary(publicClient, startBlock, params.window);
+        if (!finalBoundary) {
+          const tip = await publicClient.getBlock({ blockTag: "latest" });
+          boundary = await scanBoundary(publicClient, tip, startBlock, window);
+          if (isClosed(tip, window)) {
+            // Some providers may briefly lack a finalized head. Continue observing
+            // on-time payments at the tip; an unread finalized head cannot close a row.
+            const finalized = await publicClient.getBlock({ blockTag: "finalized" }).catch(() => undefined);
+            if (finalized && isClosed(finalized, window)) {
+              window = await params.finalizedWindow?.(finalized) ?? window;
+              startBlock = first(window.firstBlock);
+              scanned.clear();
+              scannedLogs.clear();
+              if (isClosed(finalized, window)) {
+                finalBoundary = await scanBoundary(publicClient, finalized, startBlock, window);
+                // Recheck even the rows reported at the tip. Their receipts may
+                // have disappeared before finality; pendingRows must say so.
+                claimed.clear();
+                transfers.forEach((_, i) => pending.add(i));
+              } else {
+                boundary = await scanBoundary(publicClient, tip, startBlock, window);
+              }
+            }
+          }
+        }
+        boundary = finalBoundary ?? boundary;
       } catch (error) {
         checkAbort(signal);
         if (isPermanentRpcError(error)) throw error;
@@ -155,6 +191,7 @@ export async function* pollTransfers(params: {
               ? blockNum + NATIVE_BLOCKS_PER_TICK
               : currentBlock;
           for (; blockNum <= until; blockNum++) {
+            checkAbort(signal);
             const block = await publicClient.getBlock({
               blockNumber: blockNum,
               includeTransactions: true,
@@ -178,6 +215,10 @@ export async function* pollTransfers(params: {
               const receipt = await publicClient.getTransactionReceipt({
                 hash: candidate.hash,
               });
+              if (window && (receipt.transactionHash !== candidate.hash || receipt.blockHash !== block.hash ||
+                  receipt.blockNumber !== block.number || block.timestamp >= window.timestamp)) {
+                throw new Error("The native delivery block changed during observation");
+              }
               if (receipt.status === "success") {
                 match = candidate;
                 break;
@@ -238,6 +279,7 @@ export async function* pollTransfers(params: {
                 !claimed.has(`${log.transactionHash}:${log.logIndex}`),
             );
 
+            if (match) break;
             if (!bounded) {
               if (boundary?.closed) scannedLogs.set(index, head + 1n);
               break;
@@ -249,6 +291,12 @@ export async function* pollTransfers(params: {
           }
 
           if (match) {
+            if (window) {
+              const block = await publicClient.getBlock({ blockNumber: match.blockNumber! });
+              if (block.hash !== match.blockHash || block.timestamp >= window.timestamp) {
+                throw new Error("The token delivery block changed during observation");
+              }
+            }
             claimed.add(`${match.transactionHash}:${match.logIndex}`);
             delivered.push({
               index,
@@ -277,29 +325,39 @@ export async function* pollTransfers(params: {
     }
 
     for (const item of delivered) {
+      checkAbort(signal);
       pending.delete(item.index);
-      yield item;
+      const alreadyReported = observed.has(item.index);
+      observed.set(item.index, item.transfer);
+      if (!alreadyReported) yield item;
     }
 
-    if (pending.size === 0) return;
+    if (pending.size === 0) break;
 
-    if (boundary?.closed && [...pending].every(i => {
+    const finalizedThrough = finalBoundary?.through;
+    if (finalizedThrough !== undefined && [...pending].every(i => {
       const cursor = (isNativeToken(transfers[i].tokenAddress) ? scanned : scannedLogs).get(i) ?? startBlock;
-      return cursor > boundary.through;
+      return cursor > finalizedThrough;
     })) {
       throw new DeliveryWindowClosedError([...pending]);
     }
     await sleep(pollIntervalMs);
   }
+  return [...observed.values()];
 }
 
 export async function* deliverySteps(
   params: Parameters<typeof pollTransfers>[0],
 ): AsyncGenerator<Extract<TransferStep, { step: "transfer" | "complete" }>> {
-  const completed: TransferEvent[] = [];
-  for await (const delivered of pollTransfers(params)) {
-    completed.push(delivered.transfer);
-    yield { step: "transfer", ...delivered, total: params.transfers.length };
+  const monitor = pollTransfers(params);
+  try {
+    let next = await monitor.next();
+    while (!next.done) {
+      yield { step: "transfer", ...next.value, total: params.transfers.length };
+      next = await monitor.next();
+    }
+    yield { step: "complete", transfers: next.value };
+  } finally {
+    await monitor.return([]);
   }
-  yield { step: "complete", transfers: completed };
 }

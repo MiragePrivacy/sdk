@@ -55,6 +55,7 @@ export class TransferAbortedError extends MirageError {
 
 /** Every eligible block was scanned and these delivery rows were still unobserved. */
 export class DeliveryWindowClosedError extends MirageError {
+  override readonly code = "DELIVERY_WINDOW_CLOSED";
   constructor(readonly pendingRows: number[]) {
     super("DELIVERY_WINDOW_CLOSED", "The escrow payment window closed before all deliveries were observed");
     this.name = "DeliveryWindowClosedError";

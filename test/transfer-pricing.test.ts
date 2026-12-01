@@ -599,7 +599,9 @@ describe("prepareTransfer pricing flow", () => {
 
   it("only observes a funded resume after expiry even without a saved admission", async () => {
     const rpc = {
-      getBlock: vi.fn(async () => ({ number: 31n, timestamp: 36n })),
+      getTransactionReceipt: vi.fn(async () => ({ status: "success", transactionHash: DEPLOY_HASH,
+        contractAddress: SENDER, blockNumber: 20n, blockHash: DEPLOY_HASH })),
+      getBlock: vi.fn(async ({ blockNumber }: { blockNumber?: bigint }) => ({ number: blockNumber ?? 31n, hash: DEPLOY_HASH, timestamp: 36n })),
       call: vi.fn(async () => ({ data: `0x${"0".repeat(62)}1e` })),
       getLogs: vi.fn(async () => []),
     };
@@ -614,8 +616,10 @@ describe("prepareTransfer pricing flow", () => {
 
   it("uses the original escrow window on an admitted resume when explicitly enabled", async () => {
     const rpc = {
-      getBlock: vi.fn(async () => ({ number: 30n, timestamp: 36n }))
-        .mockResolvedValueOnce({ number: 29n, timestamp: 29n }),
+      getTransactionReceipt: vi.fn(async () => ({ status: "success", transactionHash: DEPLOY_HASH,
+        contractAddress: SENDER, blockNumber: 20n, blockHash: DEPLOY_HASH })),
+      getBlock: vi.fn(async ({ blockNumber }: { blockNumber?: bigint }) => ({ number: blockNumber ?? 30n, hash: DEPLOY_HASH, timestamp: 36n }))
+        .mockResolvedValueOnce({ number: 29n, hash: DEPLOY_HASH, timestamp: 29n }),
       call: vi.fn(async () => ({ data: `0x${"0".repeat(62)}1e` })),
       getLogs: vi.fn(async () => []),
     };

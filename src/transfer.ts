@@ -901,15 +901,15 @@ async function* completeTransfer(
 
   checkAbort(params.abortSignal, { escrowAddress: escrow });
   assertAccountUnchanged(walletClient, account, escrow);
-  const window = params.deliveryMonitoring === "escrow-window"
-    ? await readDeliveryWindow(escrow, publicClient, resume.selectorMapping)
-    : undefined;
+  const readWindow = (head?: { number: bigint; timestamp: bigint }) =>
+    readDeliveryWindow(escrow, publicClient, resume.deployHash, resume.selectorMapping, head);
+  const window = params.deliveryMonitoring === "escrow-window" ? await readWindow() : undefined;
   async function* observe() {
-    const fromBlock = resume.fromBlock ??
+    const fromBlock = window ? resume.fromBlock : resume.fromBlock ??
       (await publicClient.getTransactionReceipt({ hash: resume.deployHash })).blockNumber;
     yield* deliverySteps({
       transfers: context.rows, publicClient, fromBlock, maxBlockRange: params.maxBlockRange, signal: params.abortSignal,
-      ...(window ? { window } : { timeout: params.pollTimeout ?? DEFAULT_POLL_TIMEOUT }),
+      ...(window ? { window, finalizedWindow: readWindow } : { timeout: params.pollTimeout ?? DEFAULT_POLL_TIMEOUT }),
     });
   }
   if (window?.closed) {

@@ -365,9 +365,18 @@ export async function withdrawFromEscrow(params: {
 export async function readDeliveryWindow(
   escrow: Address,
   publicClient: PublicClient,
+  deployHash: Hash,
   selectorMapping?: Record<string, string>,
+  at?: { number: bigint; timestamp: bigint },
 ) {
-  const block = await publicClient.getBlock({ blockTag: "latest" });
+  const block = at ?? await publicClient.getBlock({ blockTag: "latest" });
+  const receipt = await publicClient.getTransactionReceipt({ hash: deployHash });
+  const inclusion = await publicClient.getBlock({ blockNumber: receipt.blockNumber });
+  if (receipt.status !== "success" || receipt.transactionHash.toLowerCase() !== deployHash.toLowerCase() ||
+      receipt.contractAddress?.toLowerCase() !== escrow.toLowerCase() || inclusion.hash !== receipt.blockHash ||
+      inclusion.number !== receipt.blockNumber || receipt.blockNumber > block.number) {
+    throw new ContractError("The deployment receipt does not confirm this escrow on the observed chain");
+  }
   const read = async (functionName: "paymentDeadline" | "paymentBlockDeadline") => {
     const data = mappedEscrowCall(encodeFunctionData({ abi: escrowAbi, functionName }), selectorMapping);
     const result = await publicClient.call({ to: escrow, data, blockNumber: block.number });
@@ -375,7 +384,8 @@ export async function readDeliveryWindow(
   };
   const [timestamp, lastBlock] = await Promise.all([read("paymentDeadline"), read("paymentBlockDeadline")]);
   if (timestamp <= 0n || lastBlock <= 0n) throw new ContractError("The escrow payment window is not initialized");
-  return { timestamp, lastBlock, closed: block.timestamp >= timestamp || block.number >= lastBlock };
+  return { timestamp, lastBlock, firstBlock: receipt.blockNumber + 1n,
+    closed: block.timestamp >= timestamp || block.number >= lastBlock };
 }
 
 /**
