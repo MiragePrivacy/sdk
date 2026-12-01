@@ -30,14 +30,12 @@ import {
 } from "./errors.js";
 import type {
   CamouflageResult,
-  AddressScreeningReceipt,
   PricingQuote,
   PricingSignalRequest,
   ZkIntentRequest,
 } from "./internal/api.js";
 import {
   fetchComplianceApproval,
-  screenAddresses,
   fetchNetworkKey,
   fetchCamouflage,
   fetchPricingPreview,
@@ -314,7 +312,6 @@ interface TransferContext {
   quote: PricingQuote;
   fees: FeeEstimate;
   camouflage?: CamouflageResult;
-  screeningReceipts?: AddressScreeningReceipt[];
 }
 
 function isValidFundingMap(value: unknown): value is Record<string, bigint> {
@@ -410,7 +407,6 @@ async function buildContext(params: TransferParams): Promise<TransferContext> {
     };
   }
 
-  const screeningReceipts = await screenAddresses(params.network.apiServer, params.network.chainId, [sender, ...rows.map(row => row.recipientAddress)]);
   const blinded = deriveBlindedSigners(networkKey.publicKey, rows.length);
   // An ERC-20 escrow settles against a commitment rather than stored transfer
   // details, and the commitment binds the escrow address, so it must be
@@ -451,7 +447,6 @@ async function buildContext(params: TransferParams): Promise<TransferContext> {
     escrowType,
     sender,
     networkKey,
-    screeningReceipts,
     expectedEscrowAddress: intent.opening.escrow,
     blindedSigners: blinded.blindedSigners,
     blindingScalar: blinded.blindingScalar,
@@ -563,8 +558,7 @@ export async function prepareTransfer(
 
   function timeRemaining(reserveSeconds: number) {
     const minimumExpiry = Date.now() / 1000 + reserveSeconds;
-    return (context.quote.expiresAt ?? 0) > minimumExpiry
-      && context.screeningReceipts?.every(receipt => receipt.expires_at > minimumExpiry) === true;
+    return (context.quote.expiresAt ?? 0) > minimumExpiry;
   }
 
   async function canReuseForApproval(): Promise<boolean> {
@@ -782,10 +776,6 @@ export async function prepareTransfer(
       );
     }
     if (overrides.gasPrice) transactionGasPrice = overrides.gasPrice;
-    if (!context.screeningReceipts?.every(receipt => receipt.expires_at > Date.now()/1000 + 15)) {
-      context.screeningReceipts = await screenAddresses(params.network.apiServer, params.network.chainId,
-        [context.sender, ...context.rows.map(row => row.recipientAddress)]);
-    }
     const intent = await buildZkIntent({
       network: params.network,
       sender: context.sender,
@@ -855,16 +845,11 @@ export async function prepareTransfer(
       );
     }
     const previousRows = context.rows;
-    const previousReceipts = context.screeningReceipts;
-    if (transfers.some((row, index) => row.recipientAddress.toLowerCase() !== previousRows[index].recipientAddress.toLowerCase())) {
-      context.screeningReceipts = undefined;
-    }
     context.rows = transfers;
     try {
       return await refreshFees(overrides);
     } catch (error) {
       context.rows = previousRows;
-      context.screeningReceipts = previousReceipts;
       throw error;
     }
   }
@@ -906,17 +891,13 @@ async function* completeTransfer(
   if (admitted) {
     yield { step: "signal", response: JSON.stringify({ status: "admitted", admissionReceipt: admitted }) };
   } else {
-    const screeningReceipts = context.screeningReceipts?.every(receipt => receipt.expires_at > Date.now()/1000 + 15)
-      ? context.screeningReceipts
-      : await screenAddresses(network.apiServer, network.chainId,
-          [context.sender, ...context.rows.map(row => row.recipientAddress)]);
     const executionApproval = await fetchComplianceApproval(network.apiServer, {
       txHash: resume.deployHash,
       chainId: network.chainId,
       seed: resume.seed,
       escrowType: resume.escrowType,
       quoteCommitment: resume.quoteCommitment,
-      screeningReceipts,
+      recipients: context.rows.map(row => row.recipientAddress),
     });
     if (
       executionApproval.chainId !== network.chainId ||

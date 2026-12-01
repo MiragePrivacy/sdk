@@ -105,7 +105,7 @@ describe("fetchComplianceApproval", () => {
         seed: `0x${"55".repeat(32)}`,
         escrowType: "batch",
         quoteCommitment: COMMITMENT,
-        screeningReceipts: [],
+        recipients: [],
       }),
     ).resolves.toEqual(approval);
 

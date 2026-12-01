@@ -306,14 +306,12 @@ try {
 
 UNLICENSED
 
-### Independent screening and transfer admission
+### Screening and transfer admission
 
-Transfer preparation screens each distinct address in its own
-`POST /compliance/screen` request, in shuffled order, with no sender/recipient
-roles, transfer IDs, or amounts. The SDK retains five-minute signed receipts in
-memory and sends them to `/execution/approve` after deployment. Resume or expired
-receipts trigger fresh individual screening. A rejected address stops initial
-preparation before wallet funding.
+Address screening happens on the API inside `POST /execution/approve`, after the
+escrow is deployed and matched to its signed quote. The SDK sends the quoted
+recipients with that request and makes no separate screening call. A rejected
+address therefore surfaces as a `403` at approval, after wallet funding.
 
 `fetchTransferPreflight(apiServer, { chainId, escrowType, signals })` accepts
 signals of `{ asset, execution_mode, amounts }`, without participant addresses.
@@ -322,10 +320,9 @@ Signed quotes repeat admission internally; a standalone preflight is not an
 execution authorization or a liquidity reservation.
 Fee previews strip recipient fields before sending the request.
 
-This SDK requires the API screening/admission split and migration 24. Deploy the
-API first, allow older quotes to drain before rollout, then release/pin this SDK
-in clients. The compatibility `/compliance` route remains available to older
-clients. Coordinate frontend #358 so fee display uses previews instead of signed
+This SDK requires the API release that screens inside `/execution/approve`; the
+separate `/compliance/screen` and `/compliance` routes are removed. Deploy the
+API and this SDK together. Coordinate frontend #358 so fee display uses previews instead of signed
 transfer preparation. API #103 / SDK #15 change escrow constructors and need a
 separate rebase; retain the quote-bound screening coverage through that change.
 
