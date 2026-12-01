@@ -905,7 +905,9 @@ async function* completeTransfer(
     readDeliveryWindow(escrow, publicClient, resume.deployHash, resume.selectorMapping, head);
   const window = params.deliveryMonitoring === "escrow-window" ? await readWindow() : undefined;
   async function* observe() {
-    const fromBlock = window ? resume.fromBlock : resume.fromBlock ??
+    // A reorg can move the same deployment earlier than its saved receipt. The
+    // escrow-window monitor derives its start from the newly verified receipt.
+    const fromBlock = window ? undefined : resume.fromBlock ??
       (await publicClient.getTransactionReceipt({ hash: resume.deployHash })).blockNumber;
     yield* deliverySteps({
       transfers: context.rows, publicClient, fromBlock, maxBlockRange: params.maxBlockRange, signal: params.abortSignal,

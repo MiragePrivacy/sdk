@@ -597,6 +597,28 @@ describe("prepareTransfer pricing flow", () => {
     });
   });
 
+  it("finds payment after a deployment re-mined earlier than the saved resume height", async () => {
+    const hashAt = (height: bigint) => `0x${height.toString(16).padStart(64, "0")}`;
+    const rpc = {
+      getTransactionReceipt: vi.fn(async () => ({ status: "success", transactionHash: DEPLOY_HASH,
+        contractAddress: SENDER, blockNumber: 100n, blockHash: hashAt(100n) })),
+      getBlock: vi.fn(async ({ blockNumber = 106n }: { blockNumber?: bigint }) => ({
+        number: blockNumber, timestamp: blockNumber, hash: hashAt(blockNumber),
+      })),
+      call: vi.fn(async () => ({ data: hashAt(105n) })),
+      getLogs: vi.fn(async ({ fromBlock, toBlock }: { fromBlock: bigint; toBlock: bigint }) =>
+        fromBlock <= 101n && toBlock >= 101n ? [{ blockNumber: 101n, blockHash: hashAt(101n),
+          transactionHash: hashAt(1n), logIndex: 0, args: { value: 100n, from: SENDER, to: RECIPIENT_A } }] : []),
+    };
+    const prepared = await prepareTransfer({ tokenAddress: USDC, recipientAddress: RECIPIENT_A, amount: 100n,
+      publicClient: rpc as any, network, resume: { ...VALID_RESUME, selectorMapping: undefined, fromBlock: 103n },
+      deliveryMonitoring: "escrow-window" });
+    const monitor = prepared.complete({ account: { address: SENDER } } as any);
+    expect((await monitor.next()).value).toMatchObject({ step: "transfer", transfer: { blockNumber: 101n } });
+    expect((await monitor.next()).value).toMatchObject({ step: "complete", transfers: [{ blockNumber: 101n }] });
+    expect(rpc.getLogs).toHaveBeenCalledWith(expect.objectContaining({ fromBlock: 101n }));
+  });
+
   it("only observes a funded resume after expiry even without a saved admission", async () => {
     const rpc = {
       getTransactionReceipt: vi.fn(async () => ({ status: "success", transactionHash: DEPLOY_HASH,
