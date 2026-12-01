@@ -1,6 +1,7 @@
 // Public API
 export { networks, createNetworkConfig, MIRAGE_MRSIGNER } from "./networks.js";
 export { prepareTransfer, previewTransfer, executeTransfer } from "./transfer.js";
+export { observeTransferDelivery } from "./delivery.js";
 export { recoverDeployment } from "./recoverDeployment.js";
 export type { TransferParams, PreviewParams } from "./transfer.js";
 export type {
@@ -38,6 +39,7 @@ export {
   ContractError,
   TransferAbortedError,
   TransferTimeoutError,
+  DeliveryWindowClosedError,
   MissingBlindingScalarError,
 } from "./errors.js";
 

@@ -1,9 +1,9 @@
 import type { Address, PublicClient } from "viem";
 import { parseAbiItem } from "viem";
-import { TransferTimeoutError } from "../errors.js";
+import { DeliveryWindowClosedError, TransferTimeoutError } from "../errors.js";
 import { checkAbort } from "./abort.js";
 import { isNativeToken } from "../token.js";
-import type { TransferEvent, TransferRow } from "../types.js";
+import type { TransferEvent, TransferRow, TransferStep } from "../types.js";
 
 const transferEventAbi = parseAbiItem(
   "event Transfer(address indexed from, address indexed to, uint256 value)",
@@ -48,6 +48,34 @@ function isPermanentRpcError(error: unknown): boolean {
   );
 }
 
+export interface DeliveryWindow {
+  /** The timestamp is exclusive and the last block number is inclusive. */
+  timestamp: bigint;
+  lastBlock: bigint;
+}
+
+/** Find the last eligible block even when a user reopens the transfer after
+ * expiry. Ethereum's strictly increasing block timestamps give a bounded search. */
+async function scanBoundary(client: PublicClient, start: bigint, window: DeliveryWindow) {
+  const head = await client.getBlock({ blockTag: "latest" });
+  const upper = head.number < window.lastBlock ? head.number : window.lastBlock;
+  if (head.timestamp < window.timestamp) {
+    return { through: upper, closed: head.number >= window.lastBlock };
+  }
+  if (upper < start) return { through: upper, closed: true };
+  let lo = start;
+  let hi = upper + 1n;
+  while (lo < hi) {
+    const mid = (lo + hi) / 2n;
+    const block = mid === head.number ? head : await client.getBlock({ blockNumber: mid });
+    if (block.timestamp < window.timestamp) lo = mid + 1n;
+    else hi = mid;
+  }
+  return { through: lo - 1n, closed: true };
+}
+
+const sleep = (ms: number) => new Promise<void>(resolve => setTimeout(resolve, ms));
+
 /**
  * Watch for each recipient's delivery, yielding as they land. The node sends a
  * separate transaction per recipient, so a batch completes incrementally
@@ -59,12 +87,11 @@ function isPermanentRpcError(error: unknown): boolean {
 export async function* pollTransfers(params: {
   transfers: TransferRow[];
   publicClient: PublicClient;
-  timeout: number;
   fromBlock?: bigint;
   pollIntervalMs?: number;
   maxBlockRange?: bigint;
   signal?: AbortSignal;
-}): AsyncGenerator<DeliveredTransfer> {
+} & ({ timeout: number; window?: never } | { window: DeliveryWindow; timeout?: never })): AsyncGenerator<DeliveredTransfer> {
   const {
     transfers,
     publicClient,
@@ -75,7 +102,8 @@ export async function* pollTransfers(params: {
   } = params;
 
   const startBlock = params.fromBlock ?? (await publicClient.getBlockNumber());
-  const deadline = Date.now() + timeout;
+  if (maxBlockRange <= 0n) throw new RangeError("maxBlockRange must be positive");
+  const deadline = timeout === undefined ? undefined : Date.now() + timeout;
 
   const pending = new Set(transfers.map((_, i) => i));
   const claimed = new Set<string>();
@@ -88,8 +116,19 @@ export async function* pollTransfers(params: {
   while (pending.size > 0) {
     checkAbort(signal);
 
-    if (Date.now() >= deadline) {
+    if (deadline !== undefined && timeout !== undefined && Date.now() >= deadline) {
       throw new TransferTimeoutError(timeout);
+    }
+    let boundary: Awaited<ReturnType<typeof scanBoundary>> | undefined;
+    if (params.window) {
+      try {
+        boundary = await scanBoundary(publicClient, startBlock, params.window);
+      } catch (error) {
+        checkAbort(signal);
+        if (isPermanentRpcError(error)) throw error;
+        await sleep(pollIntervalMs);
+        continue;
+      }
     }
 
     const delivered: DeliveredTransfer[] = [];
@@ -102,7 +141,7 @@ export async function* pollTransfers(params: {
           // Native ETH arrives as a plain transaction to the recipient, so the
           // blocks must be walked individually. Uncached: a stale head names a
           // block a lagging node cannot serve yet.
-          const currentBlock = await publicClient.getBlockNumber({
+          const currentBlock = boundary?.through ?? await publicClient.getBlockNumber({
             cacheTime: 0,
           });
 
@@ -183,22 +222,26 @@ export async function* pollTransfers(params: {
           // number can exceed the head of a lagging node behind a load
           // balancer and be rejected outright.
           while (!match) {
-            const head = await publicClient.getBlockNumber({ cacheTime: 0 });
+            const head = boundary?.through ?? await publicClient.getBlockNumber({ cacheTime: 0 });
             const bounded = head - from >= maxBlockRange;
             if (!bounded && from > head) break;
 
             const logs = await fetchWindow(
               from,
-              bounded ? from + maxBlockRange - 1n : undefined,
+              bounded ? from + maxBlockRange - 1n : boundary?.through,
             );
 
             match = logs.find(
               (log) =>
                 log.args.value === row.amount &&
+                (!boundary || (log.blockNumber != null && log.blockNumber >= from && log.blockNumber <= boundary.through)) &&
                 !claimed.has(`${log.transactionHash}:${log.logIndex}`),
             );
 
-            if (!bounded) break;
+            if (!bounded) {
+              if (boundary?.closed) scannedLogs.set(index, head + 1n);
+              break;
+            }
             // Only a fully-scanned window may be skipped on the next pass.
             from += maxBlockRange;
             scannedLogs.set(index, from);
@@ -240,6 +283,23 @@ export async function* pollTransfers(params: {
 
     if (pending.size === 0) return;
 
-    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    if (boundary?.closed && [...pending].every(i => {
+      const cursor = (isNativeToken(transfers[i].tokenAddress) ? scanned : scannedLogs).get(i) ?? startBlock;
+      return cursor > boundary.through;
+    })) {
+      throw new DeliveryWindowClosedError([...pending]);
+    }
+    await sleep(pollIntervalMs);
   }
+}
+
+export async function* deliverySteps(
+  params: Parameters<typeof pollTransfers>[0],
+): AsyncGenerator<Extract<TransferStep, { step: "transfer" | "complete" }>> {
+  const completed: TransferEvent[] = [];
+  for await (const delivered of pollTransfers(params)) {
+    completed.push(delivered.transfer);
+    yield { step: "transfer", ...delivered, total: params.transfers.length };
+  }
+  yield { step: "complete", transfers: completed };
 }

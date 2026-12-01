@@ -597,6 +597,40 @@ describe("prepareTransfer pricing flow", () => {
     });
   });
 
+  it("only observes a funded resume after expiry even without a saved admission", async () => {
+    const rpc = {
+      getBlock: vi.fn(async () => ({ number: 31n, timestamp: 36n })),
+      call: vi.fn(async () => ({ data: `0x${"0".repeat(62)}1e` })),
+      getLogs: vi.fn(async () => []),
+    };
+    const prepared = await prepareTransfer({ tokenAddress: USDC, recipientAddress: RECIPIENT_A, amount: 100n,
+      publicClient: rpc as any, network, resume: { ...VALID_RESUME, selectorMapping: undefined, fromBlock: 30n },
+      deliveryMonitoring: "escrow-window" });
+    globalThis.fetch = vi.fn().mockRejectedValue(new Error("expired deployment attempted admission")) as any;
+    const completion = prepared.complete({ account: { address: SENDER } } as any);
+    await expect(completion.next()).rejects.toMatchObject({ code: "DELIVERY_WINDOW_CLOSED", pendingRows: [0] });
+    expect(globalThis.fetch).not.toHaveBeenCalled();
+  });
+
+  it("uses the original escrow window on an admitted resume when explicitly enabled", async () => {
+    const rpc = {
+      getBlock: vi.fn(async () => ({ number: 30n, timestamp: 36n }))
+        .mockResolvedValueOnce({ number: 29n, timestamp: 29n }),
+      call: vi.fn(async () => ({ data: `0x${"0".repeat(62)}1e` })),
+      getLogs: vi.fn(async () => []),
+    };
+    const prepared = await prepareTransfer({ tokenAddress: USDC, recipientAddress: RECIPIENT_A, amount: 100n,
+      publicClient: rpc as any, network, resume: { ...VALID_RESUME, selectorMapping: undefined, fromBlock: 30n },
+      deliveryMonitoring: "escrow-window", pollTimeout: 0 });
+    const receipt = signedAdmission({ escrowContract: SENDER });
+    globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, status: 200,
+      json: async () => ({ status: "admitted", admissionReceipt: receipt }) }) as any;
+    const completion = prepared.complete({ account: { address: SENDER } } as any);
+    expect((await completion.next()).value).toMatchObject({ step: "signal" });
+    await expect(completion.next()).rejects.toMatchObject({ code: "DELIVERY_WINDOW_CLOSED", pendingRows: [0] });
+    expect(globalThis.fetch).toHaveBeenCalledOnce();
+  });
+
   it("resumes an admitted request without recertifying or re-encrypting after quote expiry", async () => {
     const prepared = await prepareTransfer({ tokenAddress: USDC, recipientAddress: RECIPIENT_A,
       amount: 100n, publicClient: {} as any, network, resume: VALID_RESUME });
