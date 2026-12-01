@@ -278,7 +278,7 @@ export type TransferStep =
       index: number;
       total: number;
     }
-  /** All recipients delivered. */
+  /** All recipients delivered. Escrow-window monitoring returns finalized payments in row order. */
   | { step: "complete"; transfers: TransferEvent[] };
 
 export interface FeeRefreshOverrides {

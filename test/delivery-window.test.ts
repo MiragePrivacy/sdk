@@ -117,6 +117,47 @@ describe("escrow delivery observation", () => {
     expect(tokenAddress === token ? client.getLogs : client.getTransactionReceipt).toHaveBeenCalledTimes(2);
   });
 
+  it.each([token, NATIVE_TOKEN_ADDRESS])("confirms the replacement payment when all tip observations are orphaned (%s)", async tokenAddress => {
+    const payments = [101n];
+    const client = history(102n, 2000n, 110n, payments);
+    const blockReader = client.getBlock.getMockImplementation()!;
+    let finalized = 100n;
+    client.getBlock.mockImplementation(async (arg: { blockNumber?: bigint; blockTag?: string }) =>
+      blockReader(arg.blockTag === "finalized" ? { blockNumber: finalized } : arg));
+
+    const monitor = pollTransfers({ publicClient: client as any, transfers: [{ ...transfer, tokenAddress }],
+      window: { firstBlock: 100n, timestamp: 2000n, lastBlock: 110n }, pollIntervalMs: 0 });
+    await expect(monitor.next()).resolves.toMatchObject({ done: false, value: { transfer: { blockNumber: 101n } } });
+    // The replacement payment settles before the window closes. Only its hash
+    // should be used for a permanent success or saved receipt link.
+    payments.splice(0, 1, 102n);
+    finalized = 102n;
+    await expect(monitor.next()).resolves.toMatchObject({ done: true, value: [{ blockNumber: 102n, transactionHash: toHex(102n) }] });
+  });
+
+  it("keeps polling after every provisional payment disappears and reports the missed row at cutoff", async () => {
+    const payments = [101n];
+    const client = history(104n, 2000n, 105n, payments);
+    const blockReader = client.getBlock.getMockImplementation()!;
+    let finalized = 100n;
+    client.getBlock.mockImplementation(async (arg: { blockNumber?: bigint; blockTag?: string }) =>
+      blockReader(arg.blockTag === "finalized" ? { blockNumber: finalized } : arg));
+    const monitor = pollTransfers({ publicClient: client as any, transfers: [transfer],
+      window: { firstBlock: 100n, timestamp: 2000n, lastBlock: 105n }, pollIntervalMs: 0 });
+    await expect(monitor.next()).resolves.toMatchObject({ done: false, value: { index: 0 } });
+    payments.length = 0;
+    finalized = 103n;
+    const logs = client.getLogs.getMockImplementation()!;
+    client.getLogs.mockImplementation(async arg => {
+      const result = await logs(arg);
+      // Advance the finalized head after the earlier range was read empty.
+      finalized = 105n;
+      return result;
+    });
+    await expect(monitor.next()).rejects.toMatchObject({ code: "DELIVERY_WINDOW_CLOSED", pendingRows: [0] });
+    expect(client.getLogs).toHaveBeenLastCalledWith(expect.objectContaining({ fromBlock: 104n, toBlock: 105n }));
+  });
+
   it("retries an unread log range instead of calling it expired", async () => {
     const client = history(104n, 1500n, 103n, [103n]);
     client.getLogs.mockRejectedValueOnce(new Error("RPC offline"));

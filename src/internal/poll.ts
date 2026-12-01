@@ -112,7 +112,9 @@ export async function* pollTransfers(params: {
   let window = params.window;
   const first = (bound: bigint) => params.fromBlock !== undefined && params.fromBlock > bound ? params.fromBlock : bound;
   let startBlock = window ? first(window.firstBlock) : params.fromBlock ?? await publicClient.getBlockNumber();
+  let scanningFinalized = false;
   let finalBoundary: Awaited<ReturnType<typeof scanBoundary>> | undefined;
+  let lastObservedBlock: bigint | undefined;
   if (maxBlockRange <= 0n) throw new RangeError("maxBlockRange must be positive");
   const deadline = timeout === undefined ? undefined : Date.now() + timeout;
 
@@ -125,7 +127,7 @@ export async function* pollTransfers(params: {
   const scanned = new Map<number, bigint>();
   const scannedLogs = new Map<number, bigint>();
 
-  while (pending.size > 0) {
+  while (pending.size > 0 || (window && transfers.length > 0 && !scanningFinalized)) {
     checkAbort(signal);
 
     if (deadline !== undefined && timeout !== undefined && Date.now() >= deadline) {
@@ -134,32 +136,32 @@ export async function* pollTransfers(params: {
     let boundary: Awaited<ReturnType<typeof scanBoundary>> | undefined;
     if (params.window && window) {
       try {
-        if (!finalBoundary) {
-          const tip = await publicClient.getBlock({ blockTag: "latest" });
-          boundary = await scanBoundary(publicClient, tip, startBlock, window);
-          if (isClosed(tip, window)) {
-            // Some providers may briefly lack a finalized head. Continue observing
-            // on-time payments at the tip; an unread finalized head cannot close a row.
+        if (finalBoundary) {
+          boundary = finalBoundary;
+        } else {
+          const head = await publicClient.getBlock({ blockTag: scanningFinalized ? "finalized" : "latest" });
+          boundary = await scanBoundary(publicClient, head, startBlock, window);
+          if (!scanningFinalized && (pending.size === 0 || boundary.closed)) {
             const finalized = await publicClient.getBlock({ blockTag: "finalized" }).catch(() => undefined);
-            if (finalized && isClosed(finalized, window)) {
+            const allObservedAtFinalHeight = pending.size === 0 && lastObservedBlock !== undefined &&
+              finalized !== undefined && finalized.number >= lastObservedBlock;
+            if (finalized && (allObservedAtFinalHeight || isClosed(finalized, window))) {
+              // Even when every row was seen, their payments may have belonged to
+              // different forks. Reassign them once against only finalized blocks
+              // and the canonically funded escrow's payment window.
               window = await params.finalizedWindow?.(finalized) ?? window;
               startBlock = first(window.firstBlock);
+              boundary = await scanBoundary(publicClient, finalized, startBlock, window);
               scanned.clear();
               scannedLogs.clear();
-              if (isClosed(finalized, window)) {
-                finalBoundary = await scanBoundary(publicClient, finalized, startBlock, window);
-                // Recheck even the rows reported at the tip. Their receipts may
-                // have disappeared before finality; pendingRows must say so.
-                claimed.clear();
-                pending.clear();
-                transfers.forEach((_, i) => pending.add(i));
-              } else {
-                boundary = await scanBoundary(publicClient, tip, startBlock, window);
-              }
+              claimed.clear();
+              pending.clear();
+              transfers.forEach((_, i) => pending.add(i));
+              scanningFinalized = true;
             }
           }
+          if (scanningFinalized && boundary.closed) finalBoundary = boundary;
         }
-        boundary = finalBoundary ?? boundary;
       } catch (error) {
         checkAbort(signal);
         if (isPermanentRpcError(error)) throw error;
@@ -282,7 +284,7 @@ export async function* pollTransfers(params: {
 
             if (match) break;
             if (!bounded) {
-              if (boundary?.closed) scannedLogs.set(index, head + 1n);
+              if (scanningFinalized || boundary?.closed) scannedLogs.set(index, head + 1n);
               break;
             }
             // Only a fully-scanned window may be skipped on the next pass.
@@ -330,10 +332,13 @@ export async function* pollTransfers(params: {
       pending.delete(item.index);
       const alreadyReported = observed.has(item.index);
       observed.set(item.index, item.transfer);
+      if (lastObservedBlock === undefined || item.transfer.blockNumber > lastObservedBlock) {
+        lastObservedBlock = item.transfer.blockNumber;
+      }
       if (!alreadyReported) yield item;
     }
 
-    if (pending.size === 0) break;
+    if (pending.size === 0 && (!window || scanningFinalized)) break;
 
     const finalizedThrough = finalBoundary?.through;
     if (finalizedThrough !== undefined && [...pending].every(i => {
@@ -344,7 +349,7 @@ export async function* pollTransfers(params: {
     }
     await sleep(pollIntervalMs);
   }
-  return [...observed.values()];
+  return window ? transfers.map((_, index) => observed.get(index)!) : [...observed.values()];
 }
 
 export async function* deliverySteps(
