@@ -25,7 +25,6 @@ export {
   fetchApiHealth,
   fetchTransferLimit,
   fetchTransferPreflight,
-  screenAddresses,
   fetchGasHistoryAverages,
   isApprovalStale,
   APPROVAL_MAX_AGE_SECS,
@@ -73,5 +72,5 @@ export type {
   AdmissionReceipt,
 } from "./types.js";
 
-export type { TransferAdmission, AddressScreeningReceipt } from "./internal/api.js";
+export type { TransferAdmission } from "./internal/api.js";
 

@@ -258,49 +258,6 @@ export async function fetchPricingQuote(
   };
 }
 
-export interface AddressScreeningReceipt {
-  version: number;
-  chain_id: number;
-  address_hash: `0x${string}`;
-  policy_hash: `0x${string}`;
-  screened: boolean;
-  issued_at: number;
-  expires_at: number;
-  signature: string;
-}
-
-/** Independent requests in random order, without participant roles or plan IDs. */
-export async function screenAddresses(
-  apiServer: string, chainId: number, addresses: readonly Address[],
-): Promise<AddressScreeningReceipt[]> {
-  const unique = [...new Map(addresses.map(address => [address.toLowerCase(), address])).values()];
-  // Rejection sampling avoids bias; do not preserve sender-first or row order.
-  for (let i = unique.length - 1; i > 0; i--) {
-    const range = i + 1;
-    const ceiling = Math.floor(0x100000000 / range) * range;
-    let sample: number;
-    do { sample = crypto.getRandomValues(new Uint32Array(1))[0]; } while (sample >= ceiling);
-    const j = sample % range;
-    [unique[i], unique[j]] = [unique[j], unique[i]];
-  }
-  const receipts: AddressScreeningReceipt[] = [];
-  let next = 0;
-  await Promise.all(Array.from({length: Math.min(4, unique.length)}, async () => {
-    while (next < unique.length) {
-      const address = unique[next++];
-      const receipt = await request<AddressScreeningReceipt>(`${apiServer}/compliance/screen`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ chain_id: chainId, address }),
-      });
-      if (receipt.chain_id !== chainId || receipt.version !== 1 || receipt.expires_at <= Date.now() / 1000) {
-        throw new MirageError("INVALID_SCREENING_RECEIPT", "Invalid or expired address screening receipt");
-      }
-      receipts.push(receipt);
-    }
-  }));
-  return receipts;
-}
-
 export interface TransferAdmission {
   policy_version: number;
   per_payment_limit_usd: number | null;
@@ -331,7 +288,8 @@ export async function fetchComplianceApproval(
     seed: string;
     escrowType: EscrowKind;
     quoteCommitment: `0x${string}`;
-    screeningReceipts: AddressScreeningReceipt[];
+    /** Every quoted recipient; the API screens them with the deployer. */
+    recipients: readonly Address[];
   },
 ): Promise<ComplianceApproval> {
   const body: Record<string, unknown> = {
@@ -340,7 +298,7 @@ export async function fetchComplianceApproval(
     seed: params.seed,
     escrow_type: params.escrowType,
     quote_commitment: params.quoteCommitment,
-    screening_receipts: params.screeningReceipts,
+    recipients: params.recipients,
   };
 
   return request<ComplianceApproval>(`${apiServer}/execution/approve`, {
