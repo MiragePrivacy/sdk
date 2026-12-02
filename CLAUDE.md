@@ -85,7 +85,7 @@ The SDK implements the following private transfer flow:
 2. **Quote**: Send the chain, sender, ordered Signals, execution modes, and blinded signers to `/pricing/quote`.
 3. **Approve**: Approve each non-native asset using the exact amount returned in `depositByAsset`.
 4. **Deploy**: Deploy the API-provided escrow constructor with the exact quoted native `msgValue`.
-5. **Compliance**: Submit the deployment transaction and quote commitment to `/compliance` and receive a quote-bound execution approval.
+5. **Compliance**: Submit the deployment transaction and quote commitment and quoted recipients to `/execution/approve`, which screens them and returns a quote-bound execution approval.
 6. **Signal**: Encrypt a minimal Signal envelope with Nomad's attested network key and submit it to `/signal`.
 7. **Complete**: Poll and emit each recipient delivery, followed by the final completion event.
 
