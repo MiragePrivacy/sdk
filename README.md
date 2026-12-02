@@ -1,8 +1,8 @@
 # @mirageprivacy/sdk
 
-Use the Mirage TypeScript SDK to add private stablecoin payments to an Ethereum wallet or application. A sender can pay an ordinary Ethereum address in USDC or USDT. The sender funds an escrow and a Nomad node pays the recipient from its own liquidity. Both onchain transactions are public. Neither transaction records a direct payment from the sender to the recipient.
+Use the Mirage TypeScript SDK when a recipient needs USDC or USDT at an ordinary Ethereum address and you want to avoid publishing a direct payment from the sender’s wallet. The sender funds an escrow. A Nomad node pays the recipient from its own liquidity. The amounts and timing of both onchain transactions are public and can provide clues about their relationship.
 
-The signed pricing request shares the sender, recipients, assets, and amounts with the Mirage API. The SDK encrypts the later execution signal for the attested node. See the [SDK overview](https://docs.mirageprivacy.com/developers/sdk/overview/) and [supported tokens and networks](https://docs.mirageprivacy.com/learn/help/tokens-and-networks/).
+A signed quote shares the sender, recipients, assets, and amounts with the Mirage API. After funding, this client also sends the deployment transaction hash and the quoted recipient addresses together for execution approval. The API identifies the deployer from the transaction and screens the participants. The SDK encrypts the later execution signal for the attested node. See the [SDK overview](https://docs.mirageprivacy.com/developers/sdk/overview/) and [supported tokens and networks](https://docs.mirageprivacy.com/learn/help/tokens-and-networks/).
 
 The API returns a signed admission receipt before its durable outbox delivers the request. Submission retries reuse the exact ciphertext; receipts bind its hash and the original funding deadlines. `prepared.complete()` first looks up the original receipt using the saved escrow and quote commitment, so an already admitted resume needs no refreshed screening, quote, or approval. The SDK verifies receipt signatures against compliance keys in the verified network attestation. A node HTTP acknowledgement is not proof of execution.
 
@@ -14,7 +14,11 @@ This client requires the matching durable-admission API, Nomad receipt verificat
 npm install @mirageprivacy/sdk viem
 ```
 
-`viem` is a peer dependency.
+`viem` is a peer dependency. Match the SDK to your API deployment. npm version `0.6.1` uses separate address screening and sends the resulting receipts for execution approval. For an API that screens recipients at execution approval, use a release containing [the approval change](https://github.com/MiragePrivacy/sdk/pull/37) or install that revision directly:
+
+```sh
+npm install 'git+https://github.com/MiragePrivacy/sdk.git#04d6ebd797b223f82c46c5762a6d264332bd2647' viem
+```
 
 ## Prepare a USDC payment on Ethereum
 
@@ -144,9 +148,10 @@ now requires an API server with the proxy configured.
 3. **deploy** - Exact API-quoted escrow deployment
 4. **compliance** - Execution approval bound to the deployment and quote
 5. **signal** - Minimal encrypted Signal envelope submission to Nomad
-6. **complete** - Transfer event observed on-chain
+6. **transfer** - A matching recipient payment observed onchain
+7. **complete** - Matching payments observed for all requested rows
 
-One ERC-20 row uses `EscrowERC20`, one native row uses `EscrowNativeZK`, and two or more rows use the ZK batch variant of `EscrowBatch`. The SDK commits to each delivery when preparing the transfer. Nomad later proves that each payment matches its commitment. The proof can settle the escrow without publishing which Ethereum transaction paid the recipient. The SDK’s `complete` event means the delivery was observed. Escrow reimbursement may happen later.
+One ERC-20 row uses `EscrowERC20`, one native row uses `EscrowNativeZK`, and two or more rows use the ZK batch variant of `EscrowBatch`. The SDK commits to each delivery when preparing the transfer. Nomad later proves that each payment matches its commitment. The proof can settle the escrow without publishing which Ethereum transaction paid the recipient. The SDK emits `complete` as soon as it has observed every row. At that point a block reorganization can still affect a payment. Applications that require Ethereum finality should wait for the reported payments to be finalized. Escrow reimbursement may happen later.
 
 ### Cancellation
 
@@ -323,15 +328,10 @@ Signed quotes repeat admission internally; a standalone preflight is not an
 execution authorization or a liquidity reservation.
 Fee previews strip recipient fields before sending the request.
 
-This SDK requires the API release that screens inside `/execution/approve`; the
-separate `/compliance/screen` and `/compliance` routes are removed. Deploy the
-API and this SDK together. Coordinate frontend #358 so fee display uses previews instead of signed
-transfer preparation. API #103 / SDK #15 change escrow constructors and need a
-separate rebase; retain the quote-bound screening coverage through that change.
-
-These requests reduce explicit role disclosure to screening. The existing signed
-pricing API still receives the full plan, and timing/IP metadata can correlate
-independent requests.
+The signed pricing API receives the full transfer plan. Execution approval also
+associates the quoted recipient list with the public funding transaction that
+identifies the deployer. A fee preview sends amounts and assets before either
+of those steps.
 
 
 ### Early-access whitelist removal
