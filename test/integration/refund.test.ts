@@ -12,7 +12,7 @@ import {
   type Address,
   type Hex,
 } from "viem";
-import { cancelTransfer, getEscrowStatus, withdrawFromEscrow } from "../../src/internal/escrow.js";
+import { cancelTransfer, getEscrowStatus } from "../../src/internal/escrow.js";
 import {
   ACCOUNTS,
   anvilChain,
@@ -131,30 +131,17 @@ describe.skipIf(isTestnet)("Escrow refund windows on Anvil", () => {
     expect((await publicClient.getBlock({ blockTag: "latest" })).timestamp).toBe(timestamp);
   }
 
-  it("rejects early mapped cancellation without a wallet transaction, then refunds at the exact cutoff", async () => {
-    const { address, deadline } = await deployFixedWindow();
+  it("refunds an unreserved mapped escrow immediately after funding", async () => {
+    const { address } = await deployFixedWindow();
     const walletClient = getWalletClient();
     const params = { escrowAddress: address, publicClient, walletClient, account: ACCOUNTS.sender.address, selectorMapping: mappedSelectors };
-    await mineAt(deadline - 60n);
-    expect(await getEscrowStatus(params)).toEqual({ bonded: false, cancellable: false });
-    const nonce = await publicClient.getTransactionCount({ address: ACCOUNTS.sender.address, blockTag: "pending" });
-    const send = vi.spyOn(walletClient, "sendTransaction");
-    await expect(withdrawFromEscrow(params)).rejects.toThrow("refunds unlock 30 minutes after the escrow was funded");
-    await expect(cancelTransfer(params)).rejects.toThrow("refunds unlock 30 minutes after the escrow was funded");
-    expect(send).not.toHaveBeenCalled();
-    expect(await publicClient.getTransactionCount({ address: ACCOUNTS.sender.address, blockTag: "pending" })).toBe(nonce);
-
-    await mineAt(deadline - 1n);
-    expect(await getEscrowStatus(params)).toEqual({ bonded: false, cancellable: false });
-    await mineAt(deadline);
     expect(await getEscrowStatus(params)).toEqual({ bonded: false, cancellable: true });
     const hash = await cancelTransfer(params);
     expect((await publicClient.getTransactionReceipt({ hash })).status).toBe("success");
-    expect(send).toHaveBeenCalledOnce();
     expect(await publicClient.getBalance({ address })).toBe(0n);
   }, 30_000);
 
-  it("expires a mapped bonded escrow at the same fixed refund cutoff", async () => {
+  it("keeps a mapped bonded escrow locked until its collection deadline", async () => {
     const { address, deadline } = await deployFixedWindow();
     const collector = getWalletClient(ACCOUNTS.deployer);
     const signature = await collector.signTypedData({
@@ -173,7 +160,7 @@ describe.skipIf(isTestnet)("Escrow refund windows on Anvil", () => {
     expect(await publicClient.getBalance({ address })).toBe(0n);
   }, 30_000);
 
-  it("requires explicit legacy policy when an older plaintext escrow has no deadline getter", async () => {
+  it("needs no deadline getter for an older plaintext escrow", async () => {
     const walletClient = getWalletClient();
     const hash = await walletClient.deployContract({
       abi: legacyNativeAbi,
@@ -190,8 +177,8 @@ describe.skipIf(isTestnet)("Escrow refund windows on Anvil", () => {
     const code = await publicClient.getCode({ address });
     await testClient.setCode({ address, bytecode: renameSelectors(code!, { [deadlineSelector]: remappedSelector(deadlineSelector) }) });
     const params = { escrowAddress: address, publicClient };
-    await expect(getEscrowStatus(params)).rejects.toThrow();
-    expect(await getEscrowStatus({ ...params, refundPolicy: "legacy" })).toEqual({ bonded: false, cancellable: true });
+    expect(await getEscrowStatus(params)).toEqual({ bonded: false, cancellable: true });
+    await expect(getEscrowStatus({ ...params, refundPolicy: "fixed-window" })).rejects.toThrow();
     await cancelTransfer({ ...params, walletClient, account: ACCOUNTS.sender.address });
     expect(await publicClient.getBalance({ address })).toBe(0n);
   }, 30_000);

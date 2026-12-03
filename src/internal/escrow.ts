@@ -359,17 +359,18 @@ export async function withdrawFromEscrow(params: {
 }
 
 /**
- * Reports reservation and refund-window eligibility at the latest chain block.
- * Select legacy only for known older/plaintext escrows without a fixed window.
+ * Reports reservation and refund eligibility at the latest chain block. Current
+ * escrows refund whenever no node holds a reservation. Select fixed-window only
+ * for escrows deployed while refunds also waited for the collection deadline.
  * Cancellation still simulates the caller and remaining funds before submission.
  */
 export async function getEscrowStatus(params: {
   escrowAddress: Address;
   publicClient: PublicClient;
   selectorMapping?: Record<string, string>;
-  refundPolicy?: "fixed-window" | "legacy";
+  refundPolicy?: "bond-gated" | "fixed-window" | "legacy";
 }): Promise<{ bonded: boolean; cancellable: boolean }> {
-  const { escrowAddress, publicClient, selectorMapping, refundPolicy = "fixed-window" } = params;
+  const { escrowAddress, publicClient, selectorMapping, refundPolicy = "bond-gated" } = params;
   const block = await publicClient.getBlock({ blockTag: "latest" });
   async function read(functionName: "is_bonded" | "collectionDeadline") {
     const standardData = encodeFunctionData({ abi: escrowAbi, functionName });
@@ -378,7 +379,7 @@ export async function getEscrowStatus(params: {
     return decodeFunctionResult({ abi: escrowAbi, functionName, data: result.data ?? "0x" });
   }
   const bonded = await read("is_bonded") as boolean;
-  if (refundPolicy === "legacy") return { bonded, cancellable: !bonded };
+  if (refundPolicy !== "fixed-window") return { bonded, cancellable: !bonded };
 
   // No fallback on failed/missing getters: a broken mapping or RPC is not
   // evidence of a legacy contract. A zero deadline has no initialized window.
