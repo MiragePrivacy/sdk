@@ -14,10 +14,10 @@ This client requires the matching durable-admission API, Nomad receipt verificat
 npm install @mirageprivacy/sdk viem
 ```
 
-`viem` is a peer dependency. Match the SDK to your API deployment. npm version `0.6.1` uses separate address screening and sends the resulting receipts for execution approval. For an API that screens recipients at execution approval, use a release containing [the approval change](https://github.com/MiragePrivacy/sdk/pull/37) or install that revision directly:
+`viem` is a peer dependency. Match the SDK to your API deployment. npm version `0.6.1` uses separate address screening and sends the resulting receipts for execution approval. For an API that screens recipients at execution approval, the following revision includes both [approval-time screening](https://github.com/MiragePrivacy/sdk/pull/37) and [signed workspace history](https://github.com/MiragePrivacy/sdk/pull/40).
 
 ```sh
-npm install 'git+https://github.com/MiragePrivacy/sdk.git#04d6ebd797b223f82c46c5762a6d264332bd2647' viem
+npm install 'git+https://github.com/MiragePrivacy/sdk.git#a70f3f0df9655e753593ccf481b4991003d5d44c' viem
 ```
 
 ## Prepare a USDC payment on Ethereum
@@ -191,6 +191,14 @@ for await (const event of prepared.execute()) {
   // picks up from compliance/signal step
 }
 ```
+
+## Sharing transfer history with a workspace
+
+Workspace sharing is optional. Sending a payment with `prepareTransfer` does not upload its history. An app that enables sharing through `@mirageprivacy/sdk/workspaces` can upload an encrypted history record once the escrow deployment is mined. Workspace members with read access can see the recipients, assets, amounts, and transaction hashes, as well as the sender address when supplied. They can follow pending, failed, successful, and cancelled transfers. The history record omits the secrets needed to resume execution.
+
+For integrations upgrading from npm `0.6.1` to the source revision above, use `TransferHistory` and `transferHistory` in place of `CompletedHistory` and `completedHistory`. The helpers for parsing and merging that state are now `parseTransferHistory` and `mergeTransferHistory`. After `HistorySync.pull` decrypts and verifies a record, read the current transfer from `SyncedHistory.body.state`. Its sibling `log` records the status, time, and author key for each signed change. Older completed records have an empty log.
+
+When updating a cached signed record, use `mergeSignedHistory(cached, incoming)` to check that the new log extends the copy already seen. A reader syncing for the first time has no previous copy to compare. [History format and verification](https://github.com/MiragePrivacy/sdk/blob/a70f3f0df9655e753593ccf481b4991003d5d44c/src/workspaces/history.ts)
 
 ## Pricing
 
