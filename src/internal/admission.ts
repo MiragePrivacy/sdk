@@ -4,16 +4,15 @@ import { ApiError, MirageError } from "../errors.js";
 import type { AdmissionReceipt, NetworkKeyStatus } from "../types.js";
 import { nomadProxyUrl } from "./api.js";
 
-export const ADMISSION_RECEIPT_TYPE = "AdmissionReceipt(uint8 version,uint64 chainId,address escrowContract,bytes32 quoteCommitment,bytes32 payloadHash,uint64 acceptedAt,uint64 executeUntil,uint64 redeemUntil)";
+export const ADMISSION_RECEIPT_TYPE = "AdmissionReceipt(uint8 version,uint64 chainId,address escrowContract,bytes32 quoteCommitment,bytes32 payloadHash,uint64 acceptedAt)";
 
 export function admissionDigest(receipt: AdmissionReceipt): `0x${string}` {
   return keccak256(encodeAbiParameters([
     { type: "bytes32" }, { type: "uint8" }, { type: "uint64" }, { type: "address" },
     { type: "bytes32" }, { type: "bytes32" }, { type: "uint64" },
-    { type: "uint64" }, { type: "uint64" },
   ], [keccak256(stringToHex(ADMISSION_RECEIPT_TYPE)), receipt.version, BigInt(receipt.chainId),
     receipt.escrowContract, receipt.quoteCommitment, receipt.payloadHash,
-    BigInt(receipt.acceptedAt), BigInt(receipt.executeUntil), BigInt(receipt.redeemUntil)]));
+    BigInt(receipt.acceptedAt)]));
 }
 
 export function verifyAdmissionReceipt(
@@ -23,13 +22,12 @@ export function verifyAdmissionReceipt(
   const invalid = () => new MirageError("INVALID_ADMISSION", "Admission receipt does not match the original authorized request");
   try {
     const receipt = value as AdmissionReceipt;
-    const fields = ["version", "chainId", "escrowContract", "quoteCommitment", "payloadHash", "acceptedAt", "executeUntil", "redeemUntil", "signature"];
+    const fields = ["version", "chainId", "escrowContract", "quoteCommitment", "payloadHash", "acceptedAt", "signature"];
     if (!receipt || Object.keys(receipt).length !== fields.length || fields.some(field => !(field in receipt))) throw invalid();
-    if (![receipt.chainId, receipt.acceptedAt, receipt.executeUntil, receipt.redeemUntil].every(value => Number.isSafeInteger(value) && value >= 0)
-      || receipt.version !== 1 || receipt.chainId !== expected.chainId
+    if (![receipt.chainId, receipt.acceptedAt].every(value => Number.isSafeInteger(value) && value >= 0)
+      || receipt.version !== 2 || receipt.chainId !== expected.chainId
       || receipt.escrowContract.toLowerCase() !== expected.escrowAddress.toLowerCase()
       || receipt.quoteCommitment.toLowerCase() !== expected.quoteCommitment.toLowerCase()
-      || receipt.acceptedAt >= receipt.executeUntil || receipt.executeUntil >= receipt.redeemUntil
       || (expected.payload !== undefined && receipt.payloadHash.toLowerCase() !== keccak256(expected.payload))) throw invalid();
     const signature = hexToBytes(receipt.signature as `0x${string}`);
     const digest = hexToBytes(admissionDigest(receipt));
