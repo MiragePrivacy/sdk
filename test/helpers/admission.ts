@@ -6,11 +6,10 @@ const key = new Uint8Array(32).fill(7);
 export const complianceKey = toHex(ed25519.getPublicKey(key));
 export function signedAdmission(overrides: Partial<AdmissionReceipt> = {}, payload: `0x${string}` = "0x010203"): AdmissionReceipt {
   const receipt: AdmissionReceipt = {
-    version: 1, chainId: 31337,
+    version: 2, chainId: 31337,
     escrowContract: "0x00000000000000000000000000000000000000ff" as Address,
     quoteCommitment: `0x${"11".repeat(32)}`,
-    payloadHash: keccak256(payload), acceptedAt: 1700000060,
-    executeUntil: 1700000900, redeemUntil: 1700001800, signature: "",
+    payloadHash: keccak256(payload), acceptedAt: 1700000060, signature: "",
     ...overrides,
   };
   receipt.signature = toHex(ed25519.sign(hexToBytes(admissionDigest(receipt)), key));

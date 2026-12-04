@@ -15,7 +15,7 @@ describe("immutable admission receipts", () => {
     expect(admissionDigest(vector.receipt)).toBe(vector.digest);
     expect(verifyAdmissionReceipt(vector.receipt, expected)).toEqual(vector.receipt);
   });
-  it.each(["version", "chainId", "escrowContract", "quoteCommitment", "payloadHash", "acceptedAt", "executeUntil", "redeemUntil", "signature"])("rejects tampered %s", field => {
+  it.each(["version", "chainId", "escrowContract", "quoteCommitment", "payloadHash", "acceptedAt", "signature"])("rejects tampered %s", field => {
     const changed = { ...vector.receipt, [field]: typeof vector.receipt[field] === "number" ? vector.receipt[field]+1 : "0x"+"33".repeat(field === "escrowContract" ? 20 : field === "signature" ? 64 : 32) };
     expect(() => verifyAdmissionReceipt(changed, expected)).toThrow();
   });
