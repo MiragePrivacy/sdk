@@ -33,23 +33,23 @@ const DOMAIN = `0x${"22".repeat(32)}` as Hex;
 const REQUEST = `0x${"33".repeat(32)}` as Hex;
 const nativeZkAbi = parseAbi([
   "constructor(uint256 payoutAmount, bytes32 intentCommitment, bytes32 instanceDomain, bytes32 requestHash, address blindedSigner, uint256 reward, uint256 maxGasAdvance) payable",
-  "function collectionDeadline() view returns (uint256)",
+  "function BOND_DURATION_BLOCKS() view returns (uint256)",
+  "function bondStartBlock() view returns (uint256)",
   "function is_bonded() view returns (bool)",
   "function bond(uint256 gasAdvance, bytes bondSig)",
 ]);
 const legacyNativeAbi = parseAbi([
   "constructor(address expectedRecipient, uint256 expectedAmount, address blindedSigner, uint256 reward, uint256 maxGasAdvance) payable",
 ]);
-const deadlineSelector = toFunctionSelector("collectionDeadline()");
+const bondedSelector = toFunctionSelector("is_bonded()");
 function remappedSelector(selector: Hex): Hex {
   const bytes = hexToBytes(selector);
   bytes[3] ^= 1;
   return bytesToHex(bytes);
 }
 const mappedSelectors = {
-  [deadlineSelector]: remappedSelector(deadlineSelector),
   [toFunctionSelector("cancelAndWithdraw()")]: remappedSelector(toFunctionSelector("cancelAndWithdraw()")),
-  [toFunctionSelector("is_bonded()")]: remappedSelector(toFunctionSelector("is_bonded()")),
+  [bondedSelector]: remappedSelector(bondedSelector),
 } as Record<string, Hex>;
 
 function deploymentArtifact(name: string): Hex {
@@ -58,7 +58,7 @@ function deploymentArtifact(name: string): Hex {
 }
 
 // Rename instruction-aligned PUSH4 selectors in a real deployed artifact.
-// Constructor state, deadline checks and payout logic stay unchanged. This
+// Constructor state, lease checks and payout logic stay unchanged. This
 // verifies mapped calls without requiring the API's camouflage service.
 function renameSelectors(code: Hex, mapping: Record<string, Hex>): Hex {
   const bytes = hexToBytes(code);
@@ -90,7 +90,7 @@ function renameSelectors(code: Hex, mapping: Record<string, Hex>): Hex {
   return bytesToHex(bytes);
 }
 
-describe.skipIf(isTestnet)("Escrow refund windows on Anvil", () => {
+describe.skipIf(isTestnet)("Escrow refunds on Anvil", () => {
   const publicClient = getPublicClient();
   const testClient = createTestClient({ chain: anvilChain, mode: "anvil", transport: http(RPC_URL) });
   let snapshot: Hex | undefined;
@@ -103,7 +103,7 @@ describe.skipIf(isTestnet)("Escrow refund windows on Anvil", () => {
     if (snapshot !== undefined) await testClient.revert({ id: snapshot });
   });
 
-  async function deployFixedWindow(): Promise<{ address: Address; deadline: bigint }> {
+  async function deployNativeZk(): Promise<Address> {
     const walletClient = getWalletClient();
     const hash = await walletClient.deployContract({
       abi: nativeZkAbi,
@@ -115,24 +115,23 @@ describe.skipIf(isTestnet)("Escrow refund windows on Anvil", () => {
     const receipt = await publicClient.waitForTransactionReceipt({ hash });
     expect(receipt.status).toBe("success");
     const address = receipt.contractAddress!;
-    const deadline = await publicClient.readContract({ address, abi: nativeZkAbi, functionName: "collectionDeadline" });
-    const fundingBlock = await publicClient.getBlock({ blockNumber: receipt.blockNumber });
-    expect(deadline).toBe(fundingBlock.timestamp + 1800n);
     const code = await publicClient.getCode({ address });
     await testClient.setCode({ address, bytecode: renameSelectors(code!, mappedSelectors) });
     // The canonical getter is gone: a missing mapping cannot accidentally pass.
-    await expect(publicClient.readContract({ address, abi: nativeZkAbi, functionName: "collectionDeadline" })).rejects.toThrow();
-    return { address, deadline };
+    await expect(publicClient.readContract({ address, abi: nativeZkAbi, functionName: "is_bonded" })).rejects.toThrow();
+    return address;
   }
 
-  async function mineAt(timestamp: bigint): Promise<void> {
-    await testClient.setNextBlockTimestamp({ timestamp });
-    await testClient.mine({ blocks: 1 });
-    expect((await publicClient.getBlock({ blockTag: "latest" })).timestamp).toBe(timestamp);
+  async function mineUntil(blockNumber: bigint): Promise<void> {
+    // getBlockNumber is cached by the client; read the latest block instead.
+    const latest = async () => (await publicClient.getBlock({ blockTag: "latest" })).number;
+    const current = await latest();
+    if (blockNumber > current) await testClient.mine({ blocks: Number(blockNumber - current) });
+    expect(await latest()).toBe(blockNumber);
   }
 
   it("refunds an unreserved mapped escrow immediately after funding", async () => {
-    const { address } = await deployFixedWindow();
+    const address = await deployNativeZk();
     const walletClient = getWalletClient();
     const params = { escrowAddress: address, publicClient, walletClient, account: ACCOUNTS.sender.address, selectorMapping: mappedSelectors };
     expect(await getEscrowStatus(params)).toEqual({ bonded: false, cancellable: true });
@@ -141,8 +140,8 @@ describe.skipIf(isTestnet)("Escrow refund windows on Anvil", () => {
     expect(await publicClient.getBalance({ address })).toBe(0n);
   }, 30_000);
 
-  it("keeps a mapped bonded escrow locked until its collection deadline", async () => {
-    const { address, deadline } = await deployFixedWindow();
+  it("keeps a mapped bonded escrow locked until its lease expires", async () => {
+    const address = await deployNativeZk();
     const collector = getWalletClient(ACCOUNTS.deployer);
     const signature = await collector.signTypedData({
       domain: { name: "MirageEscrow", version: "1", chainId: anvilChain.id, verifyingContract: address },
@@ -154,7 +153,15 @@ describe.skipIf(isTestnet)("Escrow refund windows on Anvil", () => {
     expect((await publicClient.waitForTransactionReceipt({ hash })).status).toBe("success");
     const params = { escrowAddress: address, publicClient, selectorMapping: mappedSelectors };
     expect(await getEscrowStatus(params)).toEqual({ bonded: true, cancellable: false });
-    await mineAt(deadline);
+    await expect(cancelTransfer({ ...params, walletClient: getWalletClient(), account: ACCOUNTS.sender.address }))
+      .rejects.toThrow("a node has already bonded");
+    const [start, duration] = await Promise.all([
+      publicClient.readContract({ address, abi: nativeZkAbi, functionName: "bondStartBlock" }),
+      publicClient.readContract({ address, abi: nativeZkAbi, functionName: "BOND_DURATION_BLOCKS" }),
+    ]);
+    await mineUntil(start + duration);
+    expect(await getEscrowStatus(params)).toEqual({ bonded: true, cancellable: false });
+    await mineUntil(start + duration + 1n);
     expect(await getEscrowStatus(params)).toEqual({ bonded: false, cancellable: true });
     await cancelTransfer({ ...params, walletClient: getWalletClient(), account: ACCOUNTS.sender.address });
     expect(await publicClient.getBalance({ address })).toBe(0n);
@@ -172,10 +179,6 @@ describe.skipIf(isTestnet)("Escrow refund windows on Anvil", () => {
     const receipt = await publicClient.waitForTransactionReceipt({ hash });
     expect(receipt.status).toBe("success");
     const address = receipt.contractAddress!;
-    // Current plaintext artifacts may expose the common zero getter. Hide its
-    // dispatch entry to model deployed legacy bytecode that has no such getter.
-    const code = await publicClient.getCode({ address });
-    await testClient.setCode({ address, bytecode: renameSelectors(code!, { [deadlineSelector]: remappedSelector(deadlineSelector) }) });
     const params = { escrowAddress: address, publicClient };
     expect(await getEscrowStatus(params)).toEqual({ bonded: false, cancellable: true });
     await expect(getEscrowStatus({ ...params, refundPolicy: "fixed-window" })).rejects.toThrow();

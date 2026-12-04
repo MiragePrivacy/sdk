@@ -360,7 +360,7 @@ export async function withdrawFromEscrow(params: {
 
 /**
  * Reports reservation and refund eligibility at the latest chain block. Current
- * escrows refund whenever no node holds a reservation. Select fixed-window only
+ * escrows refund whenever no node holds a live lease. Select fixed-window only
  * for escrows deployed while refunds also waited for the collection deadline.
  * Cancellation still simulates the caller and remaining funds before submission.
  */
