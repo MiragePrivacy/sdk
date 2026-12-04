@@ -74,7 +74,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: MiragePrivacy/escrow
-          ref: 56cb474c504f6042a2d1692c3ed4d66d1216e46d
+          ref: 01baf949900eee6e359f95470b33c4286af4f3eb
           path: escrow
 
       - uses: actions/setup-node@v4
