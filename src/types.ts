@@ -299,7 +299,7 @@ export interface ExecutionApproval {
   signature: string;
 }
 
-/** Durable permission for one exact encrypted request, with its original clocks. */
+/** Durable permission for one exact encrypted request. */
 export interface AdmissionReceipt {
   version: number;
   chainId: number;
@@ -307,8 +307,6 @@ export interface AdmissionReceipt {
   quoteCommitment: `0x${string}`;
   payloadHash: `0x${string}`;
   acceptedAt: number;
-  executeUntil: number;
-  redeemUntil: number;
   signature: string;
 }
 
