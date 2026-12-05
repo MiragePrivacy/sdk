@@ -4,21 +4,25 @@ Use the Mirage TypeScript SDK when a recipient needs USDC or USDT at an ordinary
 
 A signed quote shares the sender, recipients, assets, and amounts with the Mirage API. After funding, this client also sends the deployment transaction hash and the quoted recipient addresses together for execution approval. The API identifies the deployer from the transaction and screens the participants. The SDK encrypts the later execution signal for the attested node. See the [SDK overview](https://docs.mirageprivacy.com/developers/sdk/overview/) and [supported tokens and networks](https://docs.mirageprivacy.com/learn/help/tokens-and-networks/).
 
-The API returns a signed admission receipt before its durable outbox delivers the request. Submission retries reuse the exact ciphertext; receipts bind its hash, the escrow and the quote commitment. `prepared.complete()` first looks up the original receipt using the saved escrow and quote commitment, so an already admitted resume needs no refreshed screening, quote, or approval. The SDK verifies receipt signatures against compliance keys in the verified network attestation. A node HTTP acknowledgement is not proof of execution.
-
-This client requires the matching durable-admission API, Nomad receipt verification/backlog, and per-reservation lease escrow artifact release. Publish those services before releasing this SDK and updating the frontend dependency. Previously funded contracts with the old renewable lease are not migrated by a client upgrade.
+The API signs an admission receipt when it accepts the encrypted request for delivery. The version 2 receipt binds the chain, escrow, quote commitment, ciphertext hash and acceptance time. The SDK verifies the signature against the attested compliance keys. On resume, `prepared.complete()` looks up the original receipt before requesting approval again. Recipient delivery is observed separately onchain.
 
 ## Install
 
-```sh
-npm install @mirageprivacy/sdk viem
-```
-
-`viem` is a peer dependency. Match the SDK to your API deployment. npm version `0.6.1` uses separate address screening and sends the resulting receipts for execution approval. For an API that screens recipients at execution approval, the following revision includes both [approval-time screening](https://github.com/MiragePrivacy/sdk/pull/37) and [signed workspace history](https://github.com/MiragePrivacy/sdk/pull/40).
+For a deployment with approval-time address screening, version 2 admission receipts and per-reservation lease escrows, install this SDK revision with its `viem` peer dependency. It also includes signed workspace history. [Version 2 receipt change](https://github.com/MiragePrivacy/sdk/pull/41) · [Workspace history change](https://github.com/MiragePrivacy/sdk/pull/40)
 
 ```sh
-npm install 'git+https://github.com/MiragePrivacy/sdk.git#a70f3f0df9655e753593ccf481b4991003d5d44c' viem
+npm install 'git+https://github.com/MiragePrivacy/sdk.git#9a25b4cd63684963f7c5109981aaca8d11651554' viem
 ```
+
+Match the client to the API and Nomad receipt version. Version 1 receipts signed the funding-based deadlines `executeUntil` and `redeemUntil`. Version 2 omits those fields. Each verifier accepts only its own receipt version and reports `INVALID_ADMISSION` on a mismatch.
+
+| Client | Address screening | Admission receipt |
+| --- | --- | --- |
+| Published npm `@mirageprivacy/sdk@0.6.1` | Separate requests during preparation | Version 1 |
+| Source revision `a70f3f0` | During execution approval after funding | Version 1 |
+| Source revision `9a25b4c` (command above) | During execution approval after funding | Version 2 |
+
+A funded escrow keeps the refund rules of its deployed contract. For a historical escrow with a funding-based 30-minute window, pass `refundPolicy: "fixed-window"` to `getEscrowStatus`. For a per-reservation lease escrow, the default checks whether a node has a live reservation. See [Cancellation](#cancellation).
 
 ## Prepare a USDC payment on Ethereum
 
