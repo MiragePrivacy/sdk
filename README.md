@@ -90,7 +90,7 @@ while (true) {
     checkpoint = next.value;
     break;
   }
-  console.log(next.value.hash);
+  if (next.value.step === "approve") console.log(next.value.hash);
 }
 
 // Deploy button. Persist `deployed.secrets` immediately.
