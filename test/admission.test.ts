@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { readFileSync } from "node:fs";
-import { admissionDigest, lookupAdmission, verifyAdmissionReceipt } from "../src/internal/admission.js";
+import { admissionDigest, fetchAdmissionStatus, lookupAdmission, verifyAdmissionReceipt } from "../src/internal/admission.js";
 import type { AdmissionReceipt } from "../src/types.js";
 import { complianceKey, signedAdmission } from "./helpers/admission.js";
 const vector = JSON.parse(readFileSync(new URL("./vectors/admission-receipt.json", import.meta.url), "utf8"));
@@ -11,6 +11,14 @@ const expected = { chainId: vector.receipt.chainId, escrowAddress: vector.receip
 afterEach(() => vi.unstubAllGlobals());
 
 describe("immutable admission receipts", () => {
+  it("checks relay status with only the escrow and original quote", async () => {
+    const fetch = vi.fn().mockResolvedValue(new Response(JSON.stringify("retired")));
+    vi.stubGlobal("fetch", fetch);
+    await expect(fetchAdmissionStatus({ ...expected, apiServer: "https://api.test/" })).resolves.toBe("retired");
+    expect(fetch).toHaveBeenCalledWith(`https://api.test/nomad/${expected.chainId}/admission/status`, expect.objectContaining({
+      method: "POST", body: JSON.stringify({ escrowContract: expected.escrowAddress, quoteCommitment: expected.quoteCommitment }),
+    }));
+  });
   it("matches the canonical Rust signing vector", () => {
     expect(admissionDigest(vector.receipt)).toBe(vector.digest);
     expect(verifyAdmissionReceipt(vector.receipt, expected)).toEqual(vector.receipt);

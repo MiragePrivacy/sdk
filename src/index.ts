@@ -28,6 +28,7 @@ export {
   isApprovalStale,
   APPROVAL_MAX_AGE_SECS,
 } from "./internal/api.js";
+export { fetchAdmissionStatus, type AdmissionStatus } from "./internal/admission.js";
 export { getEscrowStatus, cancelTransfer } from "./internal/escrow.js";
 
 // Errors
