@@ -18,6 +18,7 @@ import type {
   NetworkConfig,
   NetworkKeyStatus,
   PreparedTransfer,
+  TransferDeliveryTiming,
   TransferEvent,
   TransferPreview,
   TransferRow,
@@ -81,6 +82,8 @@ export interface TransferParams {
   gasPrice?: GasPrice;
   abortSignal?: AbortSignal;
   pollTimeout?: number;
+  /** Include on-chain delivery timing in the `complete` step when available. */
+  measureDelivery?: boolean;
   /**
    * Largest block span one eth_getLogs may cover. Lower it for providers with
    * a cap below the 10k default; a transfer resumed further back than this is
@@ -100,6 +103,8 @@ function isUserRejection(error: unknown): boolean {
 }
 
 const DEFAULT_POLL_TIMEOUT = 120_000;
+const DELIVERY_TARGET_MS = 90_000;
+const DELIVERY_BLOCK_READ_CONCURRENCY = 4;
 
 function resolveRows(params: {
   transfers?: TransferRow[];
@@ -958,7 +963,77 @@ async function* completeTransfer(
       total: context.rows.length,
     };
   }
-  yield { step: "complete", transfers: completed };
+  const deliveryTiming = params.measureDelivery
+    ? await readDeliveryTiming(publicClient, resume.deployHash, fromBlock, completed)
+    : undefined;
+  yield {
+    step: "complete",
+    transfers: completed,
+    ...(deliveryTiming && { deliveryTiming }),
+  };
+}
+
+async function readDeliveryTiming(
+  publicClient: PublicClient,
+  deployHash: Hash,
+  fromBlock: bigint,
+  transfers: TransferEvent[],
+): Promise<TransferDeliveryTiming | undefined> {
+  try {
+    if (transfers.length === 0) return undefined;
+    let lastBlockNumber = fromBlock;
+    const expectedByBlock = new Map<bigint, Set<string>>([
+      [fromBlock, new Set([deployHash.toLowerCase()])],
+    ]);
+    for (const { blockNumber, transactionHash } of transfers) {
+      if (blockNumber < fromBlock) return undefined;
+      if (blockNumber > lastBlockNumber) lastBlockNumber = blockNumber;
+      const hashes = expectedByBlock.get(blockNumber) ?? new Set<string>();
+      hashes.add(transactionHash.toLowerCase());
+      expectedByBlock.set(blockNumber, hashes);
+    }
+
+    // Older resume records populated deployedAt with the browser's clock.
+    // Read the canonical deployment block for a consistent start time.
+    const blocksToCheck = [...expectedByBlock];
+    const timestamps = new Map<bigint, bigint>();
+    for (let offset = 0; offset < blocksToCheck.length; offset += DELIVERY_BLOCK_READ_CONCURRENCY) {
+      const group = blocksToCheck.slice(offset, offset + DELIVERY_BLOCK_READ_CONCURRENCY);
+      const blocks = await Promise.all(
+        group.map(([blockNumber]) => publicClient.getBlock({ blockNumber })),
+      );
+      for (const [index, [blockNumber, expectedHashes]] of group.entries()) {
+        const block = blocks[index];
+        const actualHashes = new Set(block.transactions.map(hash => hash.toLowerCase()));
+        if (
+          block.number !== blockNumber ||
+          [...expectedHashes].some(hash => !actualHashes.has(hash))
+        ) {
+          return undefined;
+        }
+        timestamps.set(blockNumber, block.timestamp);
+      }
+    }
+
+    const escrowMinedAtMs = Number(timestamps.get(fromBlock)) * 1000;
+    const lastPaymentMinedAtMs = Number(timestamps.get(lastBlockNumber)) * 1000;
+    if (
+      !Number.isSafeInteger(escrowMinedAtMs) || !Number.isSafeInteger(lastPaymentMinedAtMs) ||
+      escrowMinedAtMs < 0 || lastPaymentMinedAtMs < escrowMinedAtMs
+    ) {
+      return undefined;
+    }
+    const elapsedMs = lastPaymentMinedAtMs - escrowMinedAtMs;
+    return {
+      escrowMinedAtMs,
+      lastPaymentMinedAtMs,
+      elapsedMs,
+      met90SecondTarget: elapsedMs < DELIVERY_TARGET_MS,
+    };
+  } catch {
+    // Keep the successful transfer result when the optional timing read fails.
+    return undefined;
+  }
 }
 
 /** Prepare and execute a transfer in one call. */
