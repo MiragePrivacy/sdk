@@ -126,14 +126,25 @@ const network = createNetworkConfig("ethereum", {
 
 describe("optional delivery timing", () => {
   it.each([
-    { measureDelivery: undefined, elapsedMs: 89_000, canonical: true },
-    { measureDelivery: true, elapsedMs: 89_000, canonical: true },
-    { measureDelivery: true, elapsedMs: 90_000, canonical: true },
-    { measureDelivery: true, elapsedMs: 89_000, canonical: false },
-  ])("measures completed rows only when opted in and canonical (%o)", async ({ measureDelivery, elapsedMs, canonical }) => {
+    { measureDelivery: undefined, elapsedMs: 89_000 },
+    { measureDelivery: true, elapsedMs: 89_000 },
+    { measureDelivery: true, elapsedMs: 90_000 },
+    { measureDelivery: true, elapsedMs: 89_000, orphanedBlock: 28n },
+    { measureDelivery: true, elapsedMs: 89_000, orphanedBlock: 24n },
+    { measureDelivery: true, elapsedMs: 89_000, earlierBlock: 28n },
+  ])("measures completed rows only when opted in and canonical (%o)", async ({ measureDelivery, elapsedMs, orphanedBlock, earlierBlock = 24n }) => {
     const escrowTimestamp = 1_700_000_001n;
     const laterHash = `0x${"77".repeat(32)}` as const;
     const earlierHash = `0x${"88".repeat(32)}` as const;
+    const canonicalTransactions = new Map<bigint, string[]>([
+      [20n, [DEPLOY_HASH]],
+      [28n, [laterHash]],
+    ]);
+    canonicalTransactions.set(earlierBlock, [
+      ...(canonicalTransactions.get(earlierBlock) ?? []),
+      earlierHash,
+    ]);
+    if (orphanedBlock !== undefined) canonicalTransactions.set(orphanedBlock, []);
     const originalFetch = globalThis.fetch;
     const admissionReceipt = signedAdmission({ escrowContract: SENDER });
     globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -145,7 +156,7 @@ describe("optional delivery timing", () => {
     const rpc = {
       getBlockNumber: vi.fn().mockResolvedValue(28n),
       getLogs: vi.fn(async ({ args }: { args: { to: string } }) => [{
-        blockNumber: args.to === RECIPIENT_A ? 28n : 24n,
+        blockNumber: args.to === RECIPIENT_A ? 28n : earlierBlock,
         transactionHash: args.to === RECIPIENT_A ? laterHash : earlierHash,
         logIndex: 0,
         args: { from: SENDER, to: args.to, value: 100n },
@@ -153,7 +164,7 @@ describe("optional delivery timing", () => {
       getBlock: vi.fn(async ({ blockNumber }: { blockNumber: bigint }) => ({
         number: blockNumber,
         timestamp: escrowTimestamp + (blockNumber === 28n ? BigInt(elapsedMs / 1000) : 0n),
-        transactions: blockNumber === 20n ? [DEPLOY_HASH] : canonical ? [laterHash] : [],
+        transactions: canonicalTransactions.get(blockNumber) ?? [],
       })),
     };
     const prepared = await prepareTransfer({
@@ -167,13 +178,13 @@ describe("optional delivery timing", () => {
     for await (const step of prepared.complete({ account: { address: SENDER } } as any)) steps.push(step);
     expect(steps.map(step => step.step)).toEqual(["signal", "transfer", "transfer", "complete"]);
     const complete = steps.at(-1);
-    expect(complete).toMatchObject({ transfers: [{ blockNumber: 28n }, { blockNumber: 24n }] });
+    expect(complete).toMatchObject({ transfers: [{ blockNumber: 28n }, { blockNumber: earlierBlock }] });
     if (measureDelivery) {
-      expect(rpc.getBlock.mock.calls).toEqual([[{ blockNumber: 20n }], [{ blockNumber: 28n }]]);
+      expect(rpc.getBlock.mock.calls.map(([call]) => call.blockNumber)).toEqual([...new Set([20n, 28n, earlierBlock])]);
     } else {
       expect(rpc.getBlock).not.toHaveBeenCalled();
     }
-    if (measureDelivery && canonical) {
+    if (measureDelivery && orphanedBlock === undefined) {
       const escrowMinedAtMs = Number(escrowTimestamp) * 1000;
       expect(complete).toHaveProperty("deliveryTiming", {
         escrowMinedAtMs,

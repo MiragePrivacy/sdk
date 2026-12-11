@@ -104,6 +104,7 @@ function isUserRejection(error: unknown): boolean {
 
 const DEFAULT_POLL_TIMEOUT = 120_000;
 const DELIVERY_TARGET_MS = 90_000;
+const DELIVERY_BLOCK_READ_CONCURRENCY = 4;
 
 function resolveRows(params: {
   transfers?: TransferRow[];
@@ -978,33 +979,44 @@ async function readDeliveryTiming(
   fromBlock: bigint,
   transfers: TransferEvent[],
 ): Promise<TransferDeliveryTiming | undefined> {
-  const lastBlockNumber = transfers.reduce(
-    (latest, transfer) =>
-      transfer.blockNumber > latest ? transfer.blockNumber : latest,
-    fromBlock,
-  );
   try {
+    if (transfers.length === 0) return undefined;
+    let lastBlockNumber = fromBlock;
+    const expectedByBlock = new Map<bigint, Set<string>>([
+      [fromBlock, new Set([deployHash.toLowerCase()])],
+    ]);
+    for (const { blockNumber, transactionHash } of transfers) {
+      if (blockNumber < fromBlock) return undefined;
+      if (blockNumber > lastBlockNumber) lastBlockNumber = blockNumber;
+      const hashes = expectedByBlock.get(blockNumber) ?? new Set<string>();
+      hashes.add(transactionHash.toLowerCase());
+      expectedByBlock.set(blockNumber, hashes);
+    }
+
     // Older resume records populated deployedAt with the browser's clock.
     // Read the canonical deployment block for a consistent start time.
-    const deploymentBlock = publicClient.getBlock({ blockNumber: fromBlock });
-    const [escrowBlock, paymentBlock] = await Promise.all([
-      deploymentBlock,
-      lastBlockNumber === fromBlock
-        ? deploymentBlock
-        : publicClient.getBlock({ blockNumber: lastBlockNumber }),
-    ]);
-    const finalPayments = transfers.filter(({ blockNumber }) => blockNumber === lastBlockNumber);
-    const paymentHashes = new Set(paymentBlock.transactions.map(hash => hash.toLowerCase()));
-    if (
-      escrowBlock.number !== fromBlock || paymentBlock.number !== lastBlockNumber ||
-      !escrowBlock.transactions.some(hash => hash.toLowerCase() === deployHash.toLowerCase()) ||
-      finalPayments.length === 0 ||
-      !finalPayments.every(({ transactionHash }) => paymentHashes.has(transactionHash.toLowerCase()))
-    ) {
-      return undefined;
+    const blocksToCheck = [...expectedByBlock];
+    const timestamps = new Map<bigint, bigint>();
+    for (let offset = 0; offset < blocksToCheck.length; offset += DELIVERY_BLOCK_READ_CONCURRENCY) {
+      const group = blocksToCheck.slice(offset, offset + DELIVERY_BLOCK_READ_CONCURRENCY);
+      const blocks = await Promise.all(
+        group.map(([blockNumber]) => publicClient.getBlock({ blockNumber })),
+      );
+      for (const [index, [blockNumber, expectedHashes]] of group.entries()) {
+        const block = blocks[index];
+        const actualHashes = new Set(block.transactions.map(hash => hash.toLowerCase()));
+        if (
+          block.number !== blockNumber ||
+          [...expectedHashes].some(hash => !actualHashes.has(hash))
+        ) {
+          return undefined;
+        }
+        timestamps.set(blockNumber, block.timestamp);
+      }
     }
-    const escrowMinedAtMs = Number(escrowBlock.timestamp) * 1000;
-    const lastPaymentMinedAtMs = Number(paymentBlock.timestamp) * 1000;
+
+    const escrowMinedAtMs = Number(timestamps.get(fromBlock)) * 1000;
+    const lastPaymentMinedAtMs = Number(timestamps.get(lastBlockNumber)) * 1000;
     if (
       !Number.isSafeInteger(escrowMinedAtMs) || !Number.isSafeInteger(lastPaymentMinedAtMs) ||
       escrowMinedAtMs < 0 || lastPaymentMinedAtMs < escrowMinedAtMs

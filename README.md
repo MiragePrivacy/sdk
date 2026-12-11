@@ -149,9 +149,10 @@ Set `measureDelivery: true` when preparing or executing a transfer to include
 `deliveryTiming` in the `complete` event. `elapsedMs` measures from the escrow's
 deployment block timestamp to the highest observed recipient payment block
 timestamp. `met90SecondTarget` is true for durations strictly under 90 seconds.
-The SDK reads these blocks through the supplied public client and omits the
-measurement if it cannot verify their transaction inclusion. A polling timeout
-still throws `TransferTimeoutError` because a later payment may land after polling stops.
+The SDK uses the supplied public client to verify the escrow deployment and
+each observed payment in its canonical block. It omits the measurement if any
+verification fails. A polling timeout still throws `TransferTimeoutError`
+because a later payment may land after polling stops.
 
 ### Cancellation
 
