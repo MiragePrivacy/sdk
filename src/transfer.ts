@@ -18,6 +18,7 @@ import type {
   NetworkConfig,
   NetworkKeyStatus,
   PreparedTransfer,
+  TransferDeliveryTiming,
   TransferEvent,
   TransferPreview,
   TransferRow,
@@ -81,6 +82,8 @@ export interface TransferParams {
   gasPrice?: GasPrice;
   abortSignal?: AbortSignal;
   pollTimeout?: number;
+  /** Include on-chain delivery timing in the `complete` step when available. */
+  measureDelivery?: boolean;
   /**
    * Largest block span one eth_getLogs may cover. Lower it for providers with
    * a cap below the 10k default; a transfer resumed further back than this is
@@ -100,6 +103,7 @@ function isUserRejection(error: unknown): boolean {
 }
 
 const DEFAULT_POLL_TIMEOUT = 120_000;
+const DELIVERY_TARGET_MS = 90_000;
 
 function resolveRows(params: {
   transfers?: TransferRow[];
@@ -958,7 +962,66 @@ async function* completeTransfer(
       total: context.rows.length,
     };
   }
-  yield { step: "complete", transfers: completed };
+  const deliveryTiming = params.measureDelivery
+    ? await readDeliveryTiming(publicClient, resume.deployHash, fromBlock, completed)
+    : undefined;
+  yield {
+    step: "complete",
+    transfers: completed,
+    ...(deliveryTiming && { deliveryTiming }),
+  };
+}
+
+async function readDeliveryTiming(
+  publicClient: PublicClient,
+  deployHash: Hash,
+  fromBlock: bigint,
+  transfers: TransferEvent[],
+): Promise<TransferDeliveryTiming | undefined> {
+  const lastBlockNumber = transfers.reduce(
+    (latest, transfer) =>
+      transfer.blockNumber > latest ? transfer.blockNumber : latest,
+    fromBlock,
+  );
+  try {
+    // Older resume records populated deployedAt with the browser's clock.
+    // Read the canonical deployment block for a consistent start time.
+    const deploymentBlock = publicClient.getBlock({ blockNumber: fromBlock });
+    const [escrowBlock, paymentBlock] = await Promise.all([
+      deploymentBlock,
+      lastBlockNumber === fromBlock
+        ? deploymentBlock
+        : publicClient.getBlock({ blockNumber: lastBlockNumber }),
+    ]);
+    const finalPayments = transfers.filter(({ blockNumber }) => blockNumber === lastBlockNumber);
+    const paymentHashes = new Set(paymentBlock.transactions.map(hash => hash.toLowerCase()));
+    if (
+      escrowBlock.number !== fromBlock || paymentBlock.number !== lastBlockNumber ||
+      !escrowBlock.transactions.some(hash => hash.toLowerCase() === deployHash.toLowerCase()) ||
+      finalPayments.length === 0 ||
+      !finalPayments.every(({ transactionHash }) => paymentHashes.has(transactionHash.toLowerCase()))
+    ) {
+      return undefined;
+    }
+    const escrowMinedAtMs = Number(escrowBlock.timestamp) * 1000;
+    const lastPaymentMinedAtMs = Number(paymentBlock.timestamp) * 1000;
+    if (
+      !Number.isSafeInteger(escrowMinedAtMs) || !Number.isSafeInteger(lastPaymentMinedAtMs) ||
+      escrowMinedAtMs < 0 || lastPaymentMinedAtMs < escrowMinedAtMs
+    ) {
+      return undefined;
+    }
+    const elapsedMs = lastPaymentMinedAtMs - escrowMinedAtMs;
+    return {
+      escrowMinedAtMs,
+      lastPaymentMinedAtMs,
+      elapsedMs,
+      met90SecondTarget: elapsedMs < DELIVERY_TARGET_MS,
+    };
+  } catch {
+    // Keep the successful transfer result when the optional timing read fails.
+    return undefined;
+  }
 }
 
 /** Prepare and execute a transfer in one call. */

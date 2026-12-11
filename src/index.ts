@@ -51,6 +51,7 @@ export type {
   FeeRefreshOverrides,
   AssetRequirement,
   TransferEvent,
+  TransferDeliveryTiming,
   TransferPreview,
   TransferRow,
   TransferSecrets,

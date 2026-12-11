@@ -120,6 +120,15 @@ export interface TransferEvent {
   to: Address;
 }
 
+/** Time from the escrow's deployment block to the last observed recipient payment block. */
+export interface TransferDeliveryTiming {
+  escrowMinedAtMs: number;
+  lastPaymentMinedAtMs: number;
+  elapsedMs: number;
+  /** True when elapsedMs is strictly less than 90,000. */
+  met90SecondTarget: boolean;
+}
+
 /** Intel TCB evaluation outcome for the platform that produced a quote. */
 export type TcbStatus =
   | "UpToDate"
@@ -279,7 +288,7 @@ export type TransferStep =
       total: number;
     }
   /** All recipients delivered. */
-  | { step: "complete"; transfers: TransferEvent[] };
+  | { step: "complete"; transfers: TransferEvent[]; deliveryTiming?: TransferDeliveryTiming };
 
 export interface FeeRefreshOverrides {
   /** Updated EIP-1559 recommendation for wallet transactions; it does not alter quoted fees. */

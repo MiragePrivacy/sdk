@@ -145,6 +145,14 @@ now requires an API server with the proxy configured.
 
 One ERC-20 row uses `EscrowERC20`, one native row uses `EscrowNativeZK`, and two or more rows use the ZK batch variant of `EscrowBatch`. The SDK commits to each delivery when preparing the transfer. Nomad later proves that each payment matches its commitment. The proof can settle the escrow without publishing which Ethereum transaction paid the recipient. The SDK’s `complete` event means the delivery was observed. Escrow reimbursement may happen later.
 
+Set `measureDelivery: true` when preparing or executing a transfer to include
+`deliveryTiming` in the `complete` event. `elapsedMs` measures from the escrow's
+deployment block timestamp to the highest observed recipient payment block
+timestamp. `met90SecondTarget` is true for durations strictly under 90 seconds.
+The SDK reads these blocks through the supplied public client and omits the
+measurement if it cannot verify their transaction inclusion. A polling timeout
+still throws `TransferTimeoutError` because a later payment may land after polling stops.
+
 ### Cancellation
 
 Pass an `AbortSignal` to cancel mid-transfer:

@@ -124,6 +124,69 @@ const network = createNetworkConfig("ethereum", {
   attestation: { required: false },
 });
 
+describe("optional delivery timing", () => {
+  it.each([
+    { measureDelivery: undefined, elapsedMs: 89_000, canonical: true },
+    { measureDelivery: true, elapsedMs: 89_000, canonical: true },
+    { measureDelivery: true, elapsedMs: 90_000, canonical: true },
+    { measureDelivery: true, elapsedMs: 89_000, canonical: false },
+  ])("measures completed rows only when opted in and canonical (%o)", async ({ measureDelivery, elapsedMs, canonical }) => {
+    const escrowTimestamp = 1_700_000_001n;
+    const laterHash = `0x${"77".repeat(32)}` as const;
+    const earlierHash = `0x${"88".repeat(32)}` as const;
+    const originalFetch = globalThis.fetch;
+    const admissionReceipt = signedAdmission({ escrowContract: SENDER });
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      if (String(input).endsWith("/admission/lookup")) {
+        return { ok: true, status: 200, json: async () => ({ status: "admitted", admissionReceipt }) } as Response;
+      }
+      return originalFetch(input, init);
+    });
+    const rpc = {
+      getBlockNumber: vi.fn().mockResolvedValue(28n),
+      getLogs: vi.fn(async ({ args }: { args: { to: string } }) => [{
+        blockNumber: args.to === RECIPIENT_A ? 28n : 24n,
+        transactionHash: args.to === RECIPIENT_A ? laterHash : earlierHash,
+        logIndex: 0,
+        args: { from: SENDER, to: args.to, value: 100n },
+      }]),
+      getBlock: vi.fn(async ({ blockNumber }: { blockNumber: bigint }) => ({
+        number: blockNumber,
+        timestamp: escrowTimestamp + (blockNumber === 28n ? BigInt(elapsedMs / 1000) : 0n),
+        transactions: blockNumber === 20n ? [DEPLOY_HASH] : canonical ? [laterHash] : [],
+      })),
+    };
+    const prepared = await prepareTransfer({
+      transfers: [RECIPIENT_A, RECIPIENT_B].map(recipientAddress => ({ tokenAddress: USDC, recipientAddress, amount: 100n })),
+      resume: { ...VALID_RESUME, escrowType: "batch", fromBlock: 20n, deployedAt: Number(escrowTimestamp) * 1000 + 5000 },
+      publicClient: rpc as any,
+      network,
+      measureDelivery,
+    });
+    const steps = [];
+    for await (const step of prepared.complete({ account: { address: SENDER } } as any)) steps.push(step);
+    expect(steps.map(step => step.step)).toEqual(["signal", "transfer", "transfer", "complete"]);
+    const complete = steps.at(-1);
+    expect(complete).toMatchObject({ transfers: [{ blockNumber: 28n }, { blockNumber: 24n }] });
+    if (measureDelivery) {
+      expect(rpc.getBlock.mock.calls).toEqual([[{ blockNumber: 20n }], [{ blockNumber: 28n }]]);
+    } else {
+      expect(rpc.getBlock).not.toHaveBeenCalled();
+    }
+    if (measureDelivery && canonical) {
+      const escrowMinedAtMs = Number(escrowTimestamp) * 1000;
+      expect(complete).toHaveProperty("deliveryTiming", {
+        escrowMinedAtMs,
+        lastPaymentMinedAtMs: escrowMinedAtMs + elapsedMs,
+        elapsedMs,
+        met90SecondTarget: elapsedMs < 90_000,
+      });
+    } else {
+      expect(complete).not.toHaveProperty("deliveryTiming");
+    }
+  });
+});
+
 describe("deployment checkpoints", () => {
   const blockHash = `0x${"55".repeat(32)}` as const;
   const replacementHash = `0x${"66".repeat(32)}` as const;
