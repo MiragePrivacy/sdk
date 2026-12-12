@@ -50,8 +50,8 @@ export class HistorySync {
     const {client,workspaceId,memberKeys}=this.options;
     for(let attempt=0;attempt<4;attempt++) {
       try {
-        let existing:RecordRow|undefined;
-        try{existing=await client.record(workspaceId,recordId);}catch(error){if(!(error instanceof ApiError&&error.statusCode===404))throw error;}
+        let existing:RecordRow|null=null;
+        try{existing=await client.record(workspaceId,recordId,true);}catch(error){if(!(error instanceof ApiError&&error.statusCode===404))throw error;}
         const policy=await client.policy(workspaceId);const keys=await this.options.loadKeys(policy);
         const {keyEpoch,policyVersion}=policy.policy;
         const currentKey=keys.get(keyEpoch);if(!currentKey)throw new Error("Current workspace content key unavailable");

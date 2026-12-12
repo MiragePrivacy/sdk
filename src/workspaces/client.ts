@@ -277,9 +277,13 @@ export class WorkspaceClient {
     if(row.record.workspaceId!==workspace||(recordId!==undefined&&row.record.recordId!==recordId)||!verifyRecord(row.record,verifiedAuthor(policy),this.realm))
       throw new Error("Invalid workspace record or author policy");
   }
-  async record(workspace:Hex,id:Hex):Promise<RecordRow> {
+  async record(workspace:Hex,id:Hex):Promise<RecordRow>;
+  async record(workspace:Hex,id:Hex,optional:true):Promise<RecordRow|null>;
+  async record(workspace:Hex,id:Hex,optional=false):Promise<RecordRow|null> {
     bytes(id,32);let policy=await this.readPolicy(workspace);
-    const row=await this.workspace<RecordRow>(workspace,`/records/${id}`);
+    const row=await this.workspace<RecordRow|null>(workspace,`/records/${id}${optional?"?optional=true":""}`);
+    if(optional&&row===null)return null;
+    if(!row)throw new Error("Invalid workspace record");
     if(row.record.authorPolicyVersion>policy.policy.policyVersion)policy=await this.readPolicy(workspace);
     this.verifyRow(workspace,row,policy,id);return row;
   }

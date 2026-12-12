@@ -39,6 +39,25 @@ export function verifyAdmissionReceipt(
   } catch { throw invalid(); }
 }
 
+export type AdmissionStatus = "admitted" | "retired" | "expired" | "open" | "unknown";
+
+/** Read relay eligibility for display. This neither admits a signal nor authorizes execution. */
+export async function fetchAdmissionStatus(params: {
+  apiServer: string; chainId: number; escrowAddress: Address; quoteCommitment: `0x${string}`; signal?: AbortSignal;
+}): Promise<AdmissionStatus> {
+  const res = await fetch(`${nomadProxyUrl(params.apiServer, params.chainId)}/admission/status`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    credentials: "omit", cache: "no-store", redirect: "error", signal: params.signal,
+    body: JSON.stringify({ escrowContract: params.escrowAddress, quoteCommitment: params.quoteCommitment }),
+  });
+  if (!res.ok) throw new ApiError(res.status, "Admission status unavailable");
+  const status: unknown = await res.json();
+  switch (status) {
+    case "admitted": case "retired": case "expired": case "open": return status;
+    default: return "unknown";
+  }
+}
+
 /** Recover the original receipt without screening, repricing, or changing ciphertext. */
 export async function lookupAdmission(params: {
   apiServer: string; chainId: number; escrowAddress: Address;
