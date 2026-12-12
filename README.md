@@ -1,61 +1,72 @@
 # @mirageprivacy/sdk
 
-TypeScript SDK for private transfers on the Mirage protocol. It requests API-authored pricing, deploys the exact quoted escrow, obtains a quote-bound execution approval, durably admits the encrypted Nomad Signal, and polls recipient transfers.
+Use the Mirage TypeScript SDK when a recipient needs USDC or USDT at an ordinary Ethereum address and you want to avoid publishing a direct payment from the sender’s wallet. The sender funds an escrow. A Nomad node pays the recipient from its own liquidity. The amounts and timing of both onchain transactions are public and can provide clues about their relationship.
 
-The API returns a signed admission receipt before its durable outbox delivers the request. Submission retries reuse the exact ciphertext; receipts bind its hash, the escrow and the quote commitment. `prepared.complete()` first looks up the original receipt using the saved escrow and quote commitment, so an already admitted resume needs no refreshed screening, quote, or approval. The SDK verifies receipt signatures against compliance keys in the verified network attestation. A node HTTP acknowledgement is not proof of execution.
+A signed quote shares the sender, recipients, assets, and amounts with the Mirage API. After funding, this client also sends the deployment transaction hash and the quoted recipient addresses together for execution approval. The API identifies the deployer from the transaction and screens the participants. The SDK encrypts the later execution signal for the attested node. See the [SDK overview](https://docs.mirageprivacy.com/developers/sdk/overview/) and [supported tokens and networks](https://docs.mirageprivacy.com/learn/help/tokens-and-networks/).
 
-This client requires the matching durable-admission API, Nomad receipt verification/backlog, and per-reservation lease escrow artifact release. Publish those services before releasing this SDK and updating the frontend dependency. Previously funded contracts with the old renewable lease are not migrated by a client upgrade.
+The API signs an admission receipt when it accepts the encrypted request for delivery. The version 2 receipt binds the chain, escrow, quote commitment, ciphertext hash and acceptance time. The SDK verifies the signature against the attested compliance keys. On resume, `prepared.complete()` looks up the original receipt before requesting approval again. Recipient delivery is observed separately onchain.
 
 ## Install
 
+For a deployment with approval-time address screening, version 2 admission receipts and per-reservation lease escrows, install this SDK revision with its `viem` peer dependency. It also includes signed workspace history. [Version 2 receipt change](https://github.com/MiragePrivacy/sdk/pull/41) · [Workspace history change](https://github.com/MiragePrivacy/sdk/pull/40)
+
 ```sh
-npm install @mirageprivacy/sdk viem
+npm install 'git+https://github.com/MiragePrivacy/sdk.git#43b978032ff346a454f209a85323d37f0a6aabd2' viem
 ```
 
-`viem` is a peer dependency.
+Match the client to the API and Nomad receipt version. Version 1 receipts signed the funding-based deadlines `executeUntil` and `redeemUntil`. Version 2 omits those fields. Each verifier accepts only its own receipt version and reports `INVALID_ADMISSION` on a mismatch.
 
-## Quick start
+| Client | Address screening | Admission receipt |
+| --- | --- | --- |
+| Published npm `@mirageprivacy/sdk@0.6.1` | Separate requests during preparation | Version 1 |
+| Source revision `a70f3f0` | During execution approval after funding | Version 1 |
+| Source revision `43b9780` (command above) | During execution approval after funding | Version 2 |
+
+A funded escrow keeps the refund rules of its deployed contract. For a historical escrow with a funding-based 30-minute window, pass `refundPolicy: "fixed-window"` to `getEscrowStatus`. For a per-reservation lease escrow, the default checks whether a node has a live reservation. See [Cancellation](#cancellation).
+
+## Prepare a USDC payment on Ethereum
+
+Call this function from your payment form with the wallet's EIP-1193 provider, the recipient address, and the amount in USDC. Preparing the payment requests a signed quote before the wallet authorizes any spending.
 
 ```ts
-import { networks, prepareTransfer, getTokenMetadata, getTokenBalance } from "@mirageprivacy/sdk";
-import { createPublicClient, createWalletClient, http, custom, parseUnits, formatUnits } from "viem";
+import { getTokenMetadata, networks, prepareTransfer } from "@mirageprivacy/sdk";
+import {
+  createPublicClient, createWalletClient, custom, formatUnits, http, parseUnits,
+  type Address, type EIP1193Provider,
+} from "viem";
 import { mainnet } from "viem/chains";
 
+const USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
 const publicClient = createPublicClient({ chain: mainnet, transport: http() });
-const walletClient = createWalletClient({ chain: mainnet, transport: custom(window.ethereum) });
 
-const TOKEN = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"; // USDC
-const RECIPIENT = "0x...";
+export async function quoteUsdcPayment(
+  provider: EIP1193Provider,
+  recipient: Address,
+  amountInUsdc: string,
+) {
+  const [account] = await provider.request({ method: "eth_requestAccounts" });
+  if (!account) throw new Error("Connect a wallet to prepare a payment.");
 
-const token = await getTokenMetadata(TOKEN, publicClient);
-const balance = await getTokenBalance(TOKEN, walletClient.account.address, publicClient);
-const amount = parseUnits("100", token.decimals);
-
-// 1. Preview fees
-const prepared = await prepareTransfer({
-  tokenAddress: TOKEN,
-  recipientAddress: RECIPIENT,
-  amount,
-  walletClient,
-  publicClient,
-  network: networks.ethereum,
-});
-
-console.log(
-  `Service fee: ${formatUnits(prepared.fees.serviceFee.amount, token.decimals)} ${token.symbol}`,
-);
-
-// 2. Execute transfer
-for await (const event of prepared.execute()) {
-  switch (event.step) {
-    case "fees":    console.log("Fees calculated");                          break;
-    case "approve": console.log(`Approved: ${event.hash}`);                  break;
-    case "deploy":  console.log(`Escrow: ${event.escrowAddress}`);           break;
-    case "signal":  console.log(`Signal sent: ${event.response}`);           break;
-    case "complete": console.log(`Delivered ${event.transfers.length} row(s)`); break;
+  const walletClient = createWalletClient({ account, chain: mainnet, transport: custom(provider) });
+  if (await walletClient.getChainId() !== mainnet.id) {
+    throw new Error("Switch the wallet to Ethereum mainnet.");
   }
+
+  const token = await getTokenMetadata(USDC, publicClient);
+  const prepared = await prepareTransfer({
+    tokenAddress: USDC,
+    recipientAddress: recipient,
+    amount: parseUnits(amountInUsdc, token.decimals),
+    walletClient,
+    publicClient,
+    network: networks.ethereum,
+  });
+
+  return { prepared, serviceFeeInUsdc: formatUnits(prepared.fees.serviceFee.amount, token.decimals) };
 }
 ```
+
+Show the recipient, amount, and quoted fee. After the sender confirms, iterate over `prepared.execute()` to request the wallet transactions and track delivery. Save `event.secrets` in private, durable storage when the SDK yields the `deploy` event so you can resume after a reload. The [transfer guide](https://docs.mirageprivacy.com/developers/sdk/transfers/) shows the event loop and recovery data.
 
 ## Staged execution
 
@@ -79,7 +90,7 @@ while (true) {
     checkpoint = next.value;
     break;
   }
-  console.log(next.value.hash);
+  if (next.value.step === "approve") console.log(next.value.hash);
 }
 
 // Deploy button. Persist `deployed.secrets` immediately.
@@ -141,9 +152,10 @@ now requires an API server with the proxy configured.
 3. **deploy** - Exact API-quoted escrow deployment
 4. **compliance** - Execution approval bound to the deployment and quote
 5. **signal** - Minimal encrypted Signal envelope submission to Nomad
-6. **complete** - Transfer event observed on-chain
+6. **transfer** - A matching recipient payment observed onchain
+7. **complete** - Matching payments observed for all requested rows
 
-One ERC-20 row uses `EscrowERC20`, one native row uses `EscrowNativeZK`, and two or more rows use the ZK batch variant of `EscrowBatch`. The SDK commits to each delivery when preparing the transfer. Nomad later proves that each payment matches its commitment. The proof can settle the escrow without publishing which Ethereum transaction paid the recipient. The SDK’s `complete` event means the delivery was observed. Escrow reimbursement may happen later.
+One ERC-20 row uses `EscrowERC20`, one native row uses `EscrowNativeZK`, and two or more rows use the ZK batch variant of `EscrowBatch`. The SDK commits to each delivery when preparing the transfer. Nomad later proves that each payment matches its commitment. The proof can settle the escrow without publishing which Ethereum transaction paid the recipient. The SDK emits `complete` as soon as it has observed every row. At that point a block reorganization can still affect a payment. Applications that require Ethereum finality should wait for the reported payments to be finalized. Escrow reimbursement may happen later.
 
 ### Cancellation
 
@@ -184,9 +196,19 @@ for await (const event of prepared.execute()) {
 }
 ```
 
+## Sharing transfer history with a workspace
+
+Workspace sharing is optional. Sending a payment with `prepareTransfer` does not upload its history. An app that enables sharing through `@mirageprivacy/sdk/workspaces` can upload an encrypted history record once the escrow deployment is mined. Workspace members with read access can see the recipients, assets, amounts, and transaction hashes, as well as the sender address when supplied. They can follow pending, failed, successful, and cancelled transfers. The history record omits the secrets needed to resume execution.
+
+For integrations upgrading from npm `0.6.1` to the source revision above, use `TransferHistory` and `transferHistory` in place of `CompletedHistory` and `completedHistory`. The helpers for parsing and merging that state are now `parseTransferHistory` and `mergeTransferHistory`. After `HistorySync.pull` decrypts and verifies a record, read the current transfer from `SyncedHistory.body.state`. Its sibling `log` records the status, time, and author key for each signed change. Older completed records have an empty log.
+
+When updating a cached signed record, use `mergeSignedHistory(cached, incoming)` to check that the new log extends the copy already seen. A reader syncing for the first time has no previous copy to compare. [History format and verification](https://github.com/MiragePrivacy/sdk/blob/a70f3f0df9655e753593ccf481b4991003d5d44c/src/workspaces/history.ts)
+
 ## Pricing
 
 All amounts are `bigint` in raw token units. Use viem's `parseUnits`/`formatUnits` at the boundary.
+
+For a batch payment, call `previewTransfer({ network, transfers })` before requesting a signed quote. Check `preview.capacity?.solvable`. A value of `true` means current node reports cover the batch, `false` means capacity is insufficient, and `null` means the reports are inconclusive. Single-payment previews omit `capacity`. The API checks capacity again when signing the quote. This field is available in the source revision above. [Batch capacity on transfer previews](https://github.com/MiragePrivacy/sdk/pull/45)
 
 ```ts
 const prepared = await prepareTransfer({ /* ... */ });
@@ -320,15 +342,10 @@ Signed quotes repeat admission internally; a standalone preflight is not an
 execution authorization or a liquidity reservation.
 Fee previews strip recipient fields before sending the request.
 
-This SDK requires the API release that screens inside `/execution/approve`; the
-separate `/compliance/screen` and `/compliance` routes are removed. Deploy the
-API and this SDK together. Coordinate frontend #358 so fee display uses previews instead of signed
-transfer preparation. API #103 / SDK #15 change escrow constructors and need a
-separate rebase; retain the quote-bound screening coverage through that change.
-
-These requests reduce explicit role disclosure to screening. The existing signed
-pricing API still receives the full plan, and timing/IP metadata can correlate
-independent requests.
+The signed pricing API receives the full transfer plan. Execution approval also
+associates the quoted recipient list with the public funding transaction that
+identifies the deployer. A fee preview sends amounts and assets before either
+of those steps.
 
 
 ### Early-access whitelist removal
