@@ -43,6 +43,7 @@ import {
 import type { VerifyAttestationOptions } from "./internal/attestation.js";
 import {
   approveQuotedForDeployment,
+  assertFixedDeliveryWindowMapping,
   buildQuotedApprovalBuckets,
   submitQuotedDeployment,
   estimateQuotedApprovalGas,
@@ -80,7 +81,8 @@ export interface TransferParams {
   /** Recommended EIP-1559 fees for wallet approval and deployment transactions. */
   gasPrice?: GasPrice;
   abortSignal?: AbortSignal;
-  /** Use the escrow’s payment block and timestamp limits instead of a browser timer. */
+  /** Opt in for historical fixed-window contracts that expose paymentDeadline()
+   * and paymentBlockDeadline(). Current reservation leases use the default mode. */
   deliveryMonitoring?: "escrow-window";
   /** Receipt observation timeout in milliseconds when using the default monitoring mode. */
   pollTimeout?: number;
@@ -394,6 +396,9 @@ async function buildContext(params: TransferParams): Promise<TransferContext> {
   }
 
   if (params.resume) {
+    if (params.deliveryMonitoring === "escrow-window" && params.resume.selectorMapping) {
+      assertFixedDeliveryWindowMapping(params.resume.selectorMapping);
+    }
     if (!params.resume.blindingScalar) {
       throw new MissingBlindingScalarError(params.resume.escrowAddress);
     }
@@ -432,6 +437,10 @@ async function buildContext(params: TransferParams): Promise<TransferContext> {
     }),
     fetchCamouflage(params.network.apiServer, escrowType),
   ]);
+  if (params.deliveryMonitoring === "escrow-window") {
+    // A new escrow cannot be probed on-chain before the user funds it.
+    assertFixedDeliveryWindowMapping(camouflage.selectorMapping);
+  }
   if (quote.deployment.escrowType !== escrowType) {
     throw new MirageError(
       "INVALID_PRICING_QUOTE",
@@ -543,6 +552,7 @@ export async function previewTransfer(
     depositByAsset: { ...preview.depositByAsset },
     msgValue: preview.msgValue,
     assetRequirements: assetRequirements(rows, preview.depositByAsset),
+    ...(preview.capacity && { capacity: preview.capacity }),
   };
 }
 

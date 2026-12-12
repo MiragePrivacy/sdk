@@ -110,7 +110,7 @@ function createServer(port: number, nomadUrl?: string): http.Server {
         } else if (!stored) {
           const acceptedAt = Math.floor(Date.now()/1000);
           const receipt = signedAdmission({ chainId, escrowContract: escrow, quoteCommitment: quote,
-            acceptedAt, executeUntil: acceptedAt+899, redeemUntil: acceptedAt+1799 }, request.payload);
+            acceptedAt }, request.payload);
           const ciphertext = "0x" + Buffer.from(encrypt(mockPublicKeyHex.replace(/^0x/, ""),
             Buffer.from(JSON.stringify({ type: "admittedSignal", version: 1, payload: request.payload, admissionReceipt: receipt })))).toString("hex");
           stored = { receipt, ciphertext }; admissions.set(key, stored);

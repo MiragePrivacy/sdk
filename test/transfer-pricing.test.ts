@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { getContractAddress } from "viem";
+import { getContractAddress, toFunctionSelector } from "viem";
 import { fetchCamouflage } from "../src/internal/api.js";
 import * as bond from "../src/internal/bond.js";
 import { deriveSalt, intentCommitment } from "../src/internal/zk.js";
@@ -44,22 +44,26 @@ function toHex(bytes: Uint8Array): string {
 const networkKey = `0x${toHex(secp256k1.getPublicKey(secp256k1.utils.randomSecretKey(), true))}`;
 let pricingBody: any;
 let camouflageBody: any;
+let artifactSelectors: Record<string, string> | undefined;
 let quotedEscrowType: "erc20" | "native" | "batch" | undefined;
 let attestedChainId: number;
 let attestUrl: string | undefined;
 let forceUnsignedQuote: boolean;
 let signedFundingOverride: Record<string, string> | undefined;
 let quoteTtl: number | undefined;
+let batchSolvability: unknown;
 
 beforeEach(() => {
   pricingBody = undefined;
   camouflageBody = undefined;
+  artifactSelectors = undefined;
   quotedEscrowType = undefined;
   attestedChainId = 31337;
   attestUrl = undefined;
   forceUnsignedQuote = false;
   signedFundingOverride = undefined;
   quoteTtl = 300;
+  batchSolvability = undefined;
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith("/attest")) {
@@ -82,7 +86,7 @@ beforeEach(() => {
           original_size: 2,
           camouflaged_size: 2,
           gas_analysis: { camouflaged_gas_estimate: 1_234_567 },
-          selector_mapping: null,
+          selector_mapping: artifactSelectors ?? null,
         }),
       } as Response;
     }
@@ -111,6 +115,7 @@ beforeEach(() => {
           },
           sealed_pricing_authorization: preview ? null : "0xabcd",
           expires_at: !preview && quoteTtl !== undefined ? Math.floor(Date.now() / 1000) + quoteTtl : undefined,
+          batch_solvability: batchSolvability,
         }),
       } as Response;
     }
@@ -612,6 +617,32 @@ describe("prepareTransfer pricing flow", () => {
     expect(rpc.getLogs).toHaveBeenCalledWith(expect.objectContaining({ fromBlock: 101n }));
   });
 
+  it("requires both fixed deadline selectors before preparing a new transfer in escrow-window mode", async () => {
+    const timestamp = toFunctionSelector("paymentDeadline()");
+    const block = toFunctionSelector("paymentBlockDeadline()");
+    const leaseMapping = { [toFunctionSelector("paymentFloorBlock(uint256)")]: "0x12" };
+    const params = {
+      tokenAddress: USDC, recipientAddress: RECIPIENT_A, amount: 100n, senderAddress: SENDER,
+      publicClient: { getTransactionCount: vi.fn().mockResolvedValue(10) } as any, network,
+    };
+    for (const mapping of [undefined, leaseMapping, { [timestamp]: "0x34" }, { [timestamp]: "0x34", [block]: "invalid" }]) {
+      artifactSelectors = mapping;
+      await expect(prepareTransfer({ ...params, deliveryMonitoring: "escrow-window" }))
+        .rejects.toThrow(/requires a fixed-window artifact/);
+    }
+    artifactSelectors = leaseMapping;
+    await expect(prepareTransfer(params)).resolves.toHaveProperty("fees");
+    artifactSelectors = { [timestamp]: "0x01", [block]: "0xaabbcc" };
+    await expect(prepareTransfer({ ...params, deliveryMonitoring: "escrow-window" })).resolves.toHaveProperty("fees");
+  });
+
+  it("rejects a resumed reservation lease when the caller requests fixed-window monitoring", async () => {
+    const selectorMapping = { [toFunctionSelector("paymentFloorBlock(uint256)")]: "0x01" };
+    await expect(prepareTransfer({ tokenAddress: USDC, recipientAddress: RECIPIENT_A, amount: 100n,
+      publicClient: {} as any, network, resume: { ...VALID_RESUME, selectorMapping },
+      deliveryMonitoring: "escrow-window" })).rejects.toThrow(/requires a fixed-window artifact/);
+  });
+
   it("only observes a funded resume after expiry even without a saved admission", async () => {
     const rpc = {
       getTransactionReceipt: vi.fn(async () => ({ status: "success", transactionHash: DEPLOY_HASH,
@@ -777,6 +808,34 @@ describe("previewTransfer", () => {
     expect(preview).not.toHaveProperty("quoteCommitment");
     expect(preview).not.toHaveProperty("constructorArgs");
     expect(preview).not.toHaveProperty("sealedPricingAuthorization");
+  });
+
+  it("exposes batch capacity", async () => {
+    batchSolvability = {
+      solvable: null, active_node_count: 2, reporting_node_count: 2, reported_covered_eoa_count: 7,
+    };
+    const preview = await previewTransfer({
+      transfers: [
+        { tokenAddress: USDC, recipientAddress: RECIPIENT_A, amount: 100n },
+        { tokenAddress: USDC, recipientAddress: RECIPIENT_B, amount: 200n },
+      ],
+      network,
+    });
+
+    expect(preview.capacity).toEqual({
+      solvable: null, activeNodeCount: 2, reportingNodeCount: 2, reportedCoveredEoaCount: 7,
+    });
+  });
+
+  it("omits capacity for a single escrow", async () => {
+    const preview = await previewTransfer({
+      tokenAddress: USDC,
+      recipientAddress: RECIPIENT_A,
+      amount: 100n,
+      network,
+    });
+
+    expect(preview).not.toHaveProperty("capacity");
   });
 
   it("agrees with the sender-bound quote on fees for identical rows", async () => {

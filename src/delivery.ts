@@ -4,8 +4,8 @@ import { readDeliveryWindow } from "./internal/escrow.js";
 import { deliverySteps } from "./internal/poll.js";
 import type { TransferRow } from "./types.js";
 
-/** Watch an existing deployment using only chain reads. The saved deployment
- * block lets an observer reopening after the deadline recover on-time deliveries. */
+/** Watch a historical fixed-window deployment using only chain reads.
+ * Current reservation-lease contracts have no escrow-wide payment deadline. */
 export async function* observeTransferDelivery(params: {
   publicClient: PublicClient;
   escrowAddress: Address;

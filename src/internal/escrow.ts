@@ -105,10 +105,23 @@ function cancellationReason(error: unknown): string | undefined {
   return undefined;
 }
 
+const selectorToken = /^0x(?:[0-9a-f]{2})+$/i;
+
+export function assertFixedDeliveryWindowMapping(mapping?: Record<string, string>) {
+  for (const functionName of ["paymentDeadline", "paymentBlockDeadline"] as const) {
+    const selector = encodeFunctionData({ abi: escrowAbi, functionName });
+    if (!selectorToken.test(mapping?.[selector] ?? "")) {
+      throw new ContractError(
+        `Escrow-window monitoring requires a fixed-window artifact with a mapped ${functionName}() getter`,
+      );
+    }
+  }
+}
+
 function mappedEscrowCall(data: `0x${string}`, mapping?: Record<string, string>): `0x${string}` {
   if (!mapping) return data;
   const token = mapping[data.slice(0, 10)];
-  if (!token || !/^0x(?:[0-9a-f]{2})+$/i.test(token)) {
+  if (!token || !selectorToken.test(token)) {
     throw new ContractError(`Missing or invalid escrow selector mapping for ${data.slice(0, 10)}`);
   }
   return `${token}${data.slice(10)}` as `0x${string}`;
@@ -389,17 +402,18 @@ export async function readDeliveryWindow(
 }
 
 /**
- * Reports reservation and refund-window eligibility at the latest chain block.
- * Select legacy only for known older/plaintext escrows without a fixed window.
+ * Reports reservation and refund eligibility at the latest chain block. Current
+ * escrows refund whenever no node holds a live lease. Select fixed-window only
+ * for escrows deployed while refunds also waited for the collection deadline.
  * Cancellation still simulates the caller and remaining funds before submission.
  */
 export async function getEscrowStatus(params: {
   escrowAddress: Address;
   publicClient: PublicClient;
   selectorMapping?: Record<string, string>;
-  refundPolicy?: "fixed-window" | "legacy";
+  refundPolicy?: "bond-gated" | "fixed-window" | "legacy";
 }): Promise<{ bonded: boolean; cancellable: boolean }> {
-  const { escrowAddress, publicClient, selectorMapping, refundPolicy = "fixed-window" } = params;
+  const { escrowAddress, publicClient, selectorMapping, refundPolicy = "bond-gated" } = params;
   const block = await publicClient.getBlock({ blockTag: "latest" });
   async function read(functionName: "is_bonded" | "collectionDeadline") {
     const standardData = encodeFunctionData({ abi: escrowAbi, functionName });
@@ -408,7 +422,7 @@ export async function getEscrowStatus(params: {
     return decodeFunctionResult({ abi: escrowAbi, functionName, data: result.data ?? "0x" });
   }
   const bonded = await read("is_bonded") as boolean;
-  if (refundPolicy === "legacy") return { bonded, cancellable: !bonded };
+  if (refundPolicy !== "fixed-window") return { bonded, cancellable: !bonded };
 
   // No fallback on failed/missing getters: a broken mapping or RPC is not
   // evidence of a legacy contract. A zero deadline has no initialized window.

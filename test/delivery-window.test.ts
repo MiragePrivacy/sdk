@@ -176,6 +176,16 @@ describe("escrow delivery observation", () => {
     await expect(monitor.next()).rejects.toMatchObject({ code: "TRANSFER_ABORTED" });
   });
 
+  it("never infers a deadline when a plaintext deployment lacks the getters", async () => {
+    const client = history(104n, 1237n, 103n, []);
+    client.call.mockResolvedValue({ data: "0x" });
+    const observer = observeTransferDelivery({
+      publicClient: client as any, escrowAddress: escrow, deployHash, transfers: [transfer],
+    });
+    await expect(observer.next()).rejects.toThrow(/zero data|returned no data|size of .* is too small/i);
+    expect(client.getLogs).not.toHaveBeenCalled();
+  });
+
   it("does not turn a missing selector or a failed getter into a closed window", async () => {
     const client = history(104n, 1237n, 103n, []);
     const observe = (selectorMapping: Record<string, string>) => observeTransferDelivery({

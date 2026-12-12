@@ -2,9 +2,9 @@
 
 TypeScript SDK for private transfers on the Mirage protocol. It requests API-authored pricing, deploys the exact quoted escrow, obtains a quote-bound execution approval, durably admits the encrypted Nomad Signal, and polls recipient transfers.
 
-The API returns a signed admission receipt before its durable outbox delivers the request. Submission retries reuse the exact ciphertext; receipts bind its hash and the original funding deadlines. `prepared.complete()` first looks up the original receipt using the saved escrow and quote commitment, so an already admitted resume needs no refreshed screening, quote, or approval. The SDK verifies receipt signatures against compliance keys in the verified network attestation. A node HTTP acknowledgement is not proof of execution.
+The API returns a signed admission receipt before its durable outbox delivers the request. Submission retries reuse the exact ciphertext; receipts bind its hash, the escrow and the quote commitment. `prepared.complete()` first looks up the original receipt using the saved escrow and quote commitment, so an already admitted resume needs no refreshed screening, quote, or approval. The SDK verifies receipt signatures against compliance keys in the verified network attestation. A node HTTP acknowledgement is not proof of execution.
 
-This client requires the matching durable-admission API, Nomad receipt verification/backlog, and fixed-window escrow artifact release. Publish those services before releasing this SDK and updating the frontend dependency. Previously funded contracts with the old renewable lease are not migrated by a client upgrade.
+This client requires the matching durable-admission API, Nomad receipt verification/backlog, and per-reservation lease escrow artifact release. Publish those services before releasing this SDK and updating the frontend dependency. Previously funded contracts with the old renewable lease are not migrated by a client upgrade.
 
 ## Install
 
@@ -145,10 +145,15 @@ now requires an API server with the proxy configured.
 
 One ERC-20 row uses `EscrowERC20`, one native row uses `EscrowNativeZK`, and two or more rows use the ZK batch variant of `EscrowBatch`. The SDK commits to each delivery when preparing the transfer. Nomad later proves that each payment matches its commitment. The proof can settle the escrow without publishing which Ethereum transaction paid the recipient. The SDK’s `complete` event means the delivery was observed. Escrow reimbursement may happen later.
 
-Set `deliveryMonitoring: "escrow-window"` on `prepareTransfer` to watch until every recipient has a finalized delivery or the escrow’s payment window closes. In this mode a `transfer` step reports an observation at the chain tip and `complete` contains the transactions that survived finality, in original row order. The SDK verifies the deployment receipt and starts in the following block. It uses chain timestamps, includes the last eligible block, and rechecks every row against finalized blocks before reporting success or missing payments. Confirming a missing delivery can therefore take longer than the payment window. Your browser clock and the default polling timeout do not shorten this mode. If some rows are missing it throws `DeliveryWindowClosedError` (code `DELIVERY_WINDOW_CLOSED`) with their zero-based indexes in `pendingRows`. A timeout configured through `pollTimeout` still applies in the default mode.
+#### Historical fixed-window escrows
 
-For a transfer already submitted, call `observeTransferDelivery({ publicClient, escrowAddress, selectorMapping, deployHash, transfers, fromBlock, abortSignal })` with its original deployment hash and saved mapping. The optional inclusive cursor can narrow the observed range. The generator needs only chain reads and emits the same `transfer` and `complete` steps. Reopening after the deadline first checks for deliveries that landed on time. An observed transfer is matched by recipient, asset and amount and does not establish which node sent it.
+Set `deliveryMonitoring: "escrow-window"` only for a deployment whose contract exposes both `paymentDeadline()` and `paymentBlockDeadline()`. Preparing a new transfer in this mode requires both getters in its artifact’s selector mapping, before wallet approval or funding. For an existing deployment, keep its original mapping. A known plaintext fixed-window contract can use the standard getter selectors directly.
 
+In this mode a `transfer` step reports a candidate payment at the chain tip. The SDK verifies the mined deployment, scans from the following block through the last eligible block, and rechecks all rows against a common finalized chain. The `complete` step returns the matching transactions in row order. A distinct payment to the same recipient for the same asset and amount can also match. The public payment alone cannot establish which request or node produced it. When the finalized scan finds missing rows, `DeliveryWindowClosedError` includes their zero-based indexes in `pendingRows`. Finality can take longer than the payment window.
+
+For a submitted fixed-window transfer, call `observeTransferDelivery({ publicClient, escrowAddress, selectorMapping, deployHash, transfers, fromBlock, abortSignal })` with the original deployment hash. The optional inclusive cursor narrows the observed range. This read-only generator also finds payments that landed on time when monitoring resumes after the deadline.
+
+Current escrows grant each reservation its own lease. Unfinished rows can receive another bid after a lease expires. Use the default SDK monitoring mode for these deployments. Its `pollTimeout` limits the client’s wait, and a timeout leaves onchain settlement unresolved. [Reservation lease rules](https://github.com/MiragePrivacy/escrow/blob/01baf949900eee6e359f95470b33c4286af4f3eb/README.md#reservation-leases)
 
 ### Cancellation
 
@@ -168,9 +173,9 @@ controller.abort();
 
 If aborted before any transactions are sent, `TransferAbortedError` is thrown with no `escrowAddress`. If aborted after escrow deployment, the error includes `escrowAddress` for manual recovery.
 
-Aborting the SDK does not unlock funds on-chain. Fixed-window escrows allow refunds of remaining funds 30 minutes after the escrow was funded. `getEscrowStatus({ escrowAddress, publicClient, selectorMapping })` checks the contract's refund deadline against the latest chain timestamp, including when no node has reserved the escrow. Preserve the complete selector mapping returned for that deployment.
+Aborting the SDK does not unlock funds on-chain. Escrows refund remaining funds whenever no node holds a live reservation lease: a bond blocks cancellation until it is collected or its lease expires. `getEscrowStatus({ escrowAddress, publicClient, selectorMapping })` reports the reservation at the latest chain block. Preserve the complete selector mapping returned for that deployment.
 
-For a known older or plaintext escrow without a fixed refund window, explicitly pass `refundPolicy: "legacy"` to `getEscrowStatus`. Do not select legacy mode to work around an RPC or mapping error. The default rejects failed deadline reads and reports an uninitialized deadline as ineligible.
+Escrows deployed while refunds also waited 30 minutes after funding (before per-reservation leases) need `refundPolicy: "fixed-window"`, which additionally checks the contract's collection deadline. That policy rejects failed deadline reads and reports an uninitialized deadline as ineligible.
 
 `cancelTransfer({ escrowAddress, publicClient, walletClient, account, selectorMapping })` simulates the user's exact withdrawal before asking the wallet to submit it, and uses the gas estimate plus 20% headroom. Status describes reservation and deadline eligibility; the simulation also checks the caller and remaining funds. A state change between simulation and inclusion can still cause a revert.
 

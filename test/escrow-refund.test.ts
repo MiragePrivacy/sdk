@@ -49,9 +49,10 @@ describe("escrow refund eligibility", () => {
     [CUTOFF + 1n, false, true],
     [CUTOFF - 1n, true, false],
     [CUTOFF, true, false],
-  ])("uses chain time %s with bonded=%s", async (timestamp, bonded, cancellable) => {
+  ])("fixed-window policy uses chain time %s with bonded=%s", async (timestamp, bonded, cancellable) => {
     const { status, publicClient } = clients(timestamp, bonded);
-    await expect(getEscrowStatus(status)).resolves.toEqual({ bonded, cancellable });
+    await expect(getEscrowStatus({ ...status, refundPolicy: "fixed-window" }))
+      .resolves.toEqual({ bonded, cancellable });
     expect(publicClient.getBlock).toHaveBeenCalledWith({ blockTag: "latest" });
     for (const [call] of publicClient.call.mock.calls) {
       expect(call).toMatchObject({ to: ESCROW, blockNumber: 42n });
@@ -65,26 +66,29 @@ describe("escrow refund eligibility", () => {
       if (data === "0xcdef01") return { data: uint(CUTOFF) };
       throw new Error("unmapped selector");
     });
-    await expect(getEscrowStatus({ ...status, selectorMapping: {
+    await expect(getEscrowStatus({ ...status, refundPolicy: "fixed-window", selectorMapping: {
       [BONDED]: "0xab", [DEADLINE]: "0xcdef01",
     } })).resolves.toEqual({ bonded: false, cancellable: true });
   });
 
-  it("keeps a zero/uninitialized deadline ineligible by default", async () => {
+  it("keeps a zero/uninitialized deadline ineligible under fixed-window policy", async () => {
     const { status, publicClient } = clients();
     publicClient.call.mockImplementation(async ({ data }) => ({
       data: data === BONDED ? bool(false) : uint(0n),
     }));
-    await expect(getEscrowStatus(status)).resolves.toEqual({ bonded: false, cancellable: false });
+    await expect(getEscrowStatus({ ...status, refundPolicy: "fixed-window" }))
+      .resolves.toEqual({ bonded: false, cancellable: false });
   });
 
-  it.each([false, true])("supports explicitly selected legacy policy with bonded=%s", async (bonded) => {
+  it.each([
+    [undefined, false], [undefined, true], ["bond-gated", false], ["legacy", true],
+  ] as const)("gates only on reservations under policy %s with bonded=%s", async (refundPolicy, bonded) => {
     const { status, publicClient } = clients(CUTOFF - 1n, bonded);
     publicClient.call.mockImplementation(async ({ data }) => {
-      if (data !== BONDED) throw new Error("legacy contract has no deadline getter");
+      if (data !== BONDED) throw new Error("deadline must not be read");
       return { data: bool(bonded) };
     });
-    await expect(getEscrowStatus({ ...status, refundPolicy: "legacy" }))
+    await expect(getEscrowStatus({ ...status, refundPolicy }))
       .resolves.toEqual({ bonded, cancellable: !bonded });
     expect(publicClient.call).toHaveBeenCalledTimes(1);
   });
@@ -103,13 +107,13 @@ describe("escrow refund eligibility", () => {
       if (stage === "bond" || data === DEADLINE) throw failure;
       return { data: bool(false) };
     });
-    await expect(getEscrowStatus(status)).rejects.toBe(failure);
+    await expect(getEscrowStatus({ ...status, refundPolicy: "fixed-window" })).rejects.toBe(failure);
   });
 
   it("rejects an incomplete mapping instead of treating it as legacy", async () => {
     const { status, publicClient } = clients();
     publicClient.call.mockResolvedValue({ data: bool(false) });
-    await expect(getEscrowStatus({ ...status, selectorMapping: { [BONDED]: "0xab" } }))
+    await expect(getEscrowStatus({ ...status, refundPolicy: "fixed-window", selectorMapping: { [BONDED]: "0xab" } }))
       .rejects.toThrow("Missing or invalid escrow selector mapping");
   });
 });

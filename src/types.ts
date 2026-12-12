@@ -99,6 +99,20 @@ export interface TransferPreview {
   depositByAsset: Record<string, bigint>;
   msgValue: bigint;
   assetRequirements: AssetRequirement[];
+  /**
+   * Fleet capacity to settle every batch row. Absent for single escrows.
+   * `prepareTransfer` is refused unless `solvable` is `true`.
+   */
+  capacity?: BatchCapacity;
+}
+
+/** Snapshot of fresh node EOA capacity for one batch. */
+export interface BatchCapacity {
+  /** `true` settles, `false` cannot, `null` when reports cannot establish either. */
+  solvable: boolean | null;
+  activeNodeCount: number;
+  reportingNodeCount: number;
+  reportedCoveredEoaCount: number;
 }
 
 export interface AssetAmount {
@@ -278,7 +292,7 @@ export type TransferStep =
       index: number;
       total: number;
     }
-  /** All recipients delivered. Escrow-window monitoring returns finalized payments in row order. */
+  /** All recipients delivered. Historical fixed-window monitoring returns finalized matching payments in row order. */
   | { step: "complete"; transfers: TransferEvent[] };
 
 export interface FeeRefreshOverrides {
@@ -299,7 +313,7 @@ export interface ExecutionApproval {
   signature: string;
 }
 
-/** Durable permission for one exact encrypted request, with its original clocks. */
+/** Durable permission for one exact encrypted request. */
 export interface AdmissionReceipt {
   version: number;
   chainId: number;
@@ -307,8 +321,6 @@ export interface AdmissionReceipt {
   quoteCommitment: `0x${string}`;
   payloadHash: `0x${string}`;
   acceptedAt: number;
-  executeUntil: number;
-  redeemUntil: number;
   signature: string;
 }
 
