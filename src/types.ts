@@ -111,6 +111,20 @@ export interface TransferPreview {
   depositByAsset: Record<string, bigint>;
   msgValue: bigint;
   assetRequirements: AssetRequirement[];
+  /**
+   * Fleet capacity to settle every batch row. Absent for single escrows.
+   * `prepareTransfer` is refused unless `solvable` is `true`.
+   */
+  capacity?: BatchCapacity;
+}
+
+/** Snapshot of fresh node EOA capacity for one batch. */
+export interface BatchCapacity {
+  /** `true` settles, `false` cannot, `null` when reports cannot establish either. */
+  solvable: boolean | null;
+  activeNodeCount: number;
+  reportingNodeCount: number;
+  reportedCoveredEoaCount: number;
 }
 
 export interface AssetAmount {

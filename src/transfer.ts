@@ -589,6 +589,7 @@ export async function previewTransfer(
     depositByAsset: { ...preview.depositByAsset },
     msgValue: preview.msgValue,
     assetRequirements: assetRequirements(rows, preview.depositByAsset),
+    ...(preview.capacity && { capacity: preview.capacity }),
   };
 }
 

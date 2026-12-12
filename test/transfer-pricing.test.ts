@@ -52,6 +52,7 @@ let forceUnsignedQuote: boolean;
 let signedFundingOverride: Record<string, string> | undefined;
 let quoteTtl: number | undefined;
 let supportsReceiptFunding: boolean;
+let batchSolvability: unknown;
 
 beforeEach(() => {
   pricingBody = undefined;
@@ -63,6 +64,7 @@ beforeEach(() => {
   signedFundingOverride = undefined;
   quoteTtl = 300;
   supportsReceiptFunding = true;
+  batchSolvability = undefined;
   globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);
     if (url.endsWith("/attest")) {
@@ -116,6 +118,7 @@ beforeEach(() => {
           },
           sealed_pricing_authorization: preview ? null : "0xabcd",
           expires_at: !preview && quoteTtl !== undefined ? Math.floor(Date.now() / 1000) + quoteTtl : undefined,
+          batch_solvability: batchSolvability,
         }),
       } as Response;
     }
@@ -724,6 +727,34 @@ describe("previewTransfer", () => {
     expect(preview).not.toHaveProperty("sealedPricingAuthorization");
   });
 
+  it("exposes batch capacity", async () => {
+    batchSolvability = {
+      solvable: null, active_node_count: 2, reporting_node_count: 2, reported_covered_eoa_count: 7,
+    };
+    const preview = await previewTransfer({
+      transfers: [
+        { tokenAddress: USDC, recipientAddress: RECIPIENT_A, amount: 100n },
+        { tokenAddress: USDC, recipientAddress: RECIPIENT_B, amount: 200n },
+      ],
+      network,
+    });
+
+    expect(preview.capacity).toEqual({
+      solvable: null, activeNodeCount: 2, reportingNodeCount: 2, reportedCoveredEoaCount: 7,
+    });
+  });
+
+  it("omits capacity for a single escrow", async () => {
+    const preview = await previewTransfer({
+      tokenAddress: USDC,
+      recipientAddress: RECIPIENT_A,
+      amount: 100n,
+      network,
+    });
+
+    expect(preview).not.toHaveProperty("capacity");
+  });
+
   it("agrees with the sender-bound quote on fees for identical rows", async () => {
     const rows = [
       { tokenAddress: USDC, recipientAddress: RECIPIENT_A, amount: 100n },
@@ -1014,6 +1045,18 @@ describe("USDC receipt funding", () => {
       expect(rpc.estimateContractGas).not.toHaveBeenCalled();
     },
   );
+
+  it.each([
+    { supportsReceipt: true, expectedMode: "erc3009", solvable: false },
+    { supportsReceipt: false, expectedMode: "allowance", solvable: null },
+  ])("preserves batch preview capacity with $expectedMode funding", async ({ supportsReceipt, expectedMode, solvable }) => {
+    supportsReceiptFunding = supportsReceipt;
+    batchSolvability = { solvable, active_node_count: 2, reporting_node_count: 1, reported_covered_eoa_count: 3 };
+    const { params } = setup([usdt, USDC]);
+    const preview = await previewTransfer(params);
+    expect(preview.fundingMode).toBe(expectedMode);
+    expect(preview.capacity).toEqual({ solvable, activeNodeCount: 2, reportingNodeCount: 1, reportedCoveredEoaCount: 3 });
+  });
 
   it("signs before a mixed batch allowance and counts each remaining approval nonce", async () => {
     const {params, wallet} = setup([usdt, USDC, USDC]);
