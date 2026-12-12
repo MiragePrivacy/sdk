@@ -292,7 +292,7 @@ export type TransferStep =
       index: number;
       total: number;
     }
-  /** All recipients delivered. */
+  /** All recipients delivered. Historical fixed-window monitoring returns finalized matching payments in row order. */
   | { step: "complete"; transfers: TransferEvent[] };
 
 export interface FeeRefreshOverrides {

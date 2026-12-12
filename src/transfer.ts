@@ -18,7 +18,6 @@ import type {
   NetworkConfig,
   NetworkKeyStatus,
   PreparedTransfer,
-  TransferEvent,
   TransferPreview,
   TransferRow,
   TransferSecrets,
@@ -44,10 +43,12 @@ import {
 import type { VerifyAttestationOptions } from "./internal/attestation.js";
 import {
   approveQuotedForDeployment,
+  assertFixedDeliveryWindowMapping,
   buildQuotedApprovalBuckets,
   submitQuotedDeployment,
   estimateQuotedApprovalGas,
   predictContractAddress,
+  readDeliveryWindow,
 } from "./internal/escrow.js";
 import { recoverDeployment } from "./recoverDeployment.js";
 import { deriveBlindedSigners } from "./internal/bond.js";
@@ -55,7 +56,7 @@ import { deriveSalt, intentCommitment, randomBytes32 } from "./internal/zk.js";
 import type { IntentOpening as ZkIntentOpening } from "./internal/zk.js";
 import { submitSignal } from "./internal/nomad.js";
 import { lookupAdmission } from "./internal/admission.js";
-import { pollTransfers } from "./internal/poll.js";
+import { deliverySteps } from "./internal/poll.js";
 import { checkAbort } from "./internal/abort.js";
 import { assertAccountUnchanged, getAccount } from "./internal/account.js";
 import { isNativeToken } from "./token.js";
@@ -80,6 +81,10 @@ export interface TransferParams {
   /** Recommended EIP-1559 fees for wallet approval and deployment transactions. */
   gasPrice?: GasPrice;
   abortSignal?: AbortSignal;
+  /** Opt in for historical fixed-window contracts that expose paymentDeadline()
+   * and paymentBlockDeadline(). Current reservation leases use the default mode. */
+  deliveryMonitoring?: "escrow-window";
+  /** Receipt observation timeout in milliseconds when using the default monitoring mode. */
   pollTimeout?: number;
   /**
    * Largest block span one eth_getLogs may cover. Lower it for providers with
@@ -391,6 +396,9 @@ async function buildContext(params: TransferParams): Promise<TransferContext> {
   }
 
   if (params.resume) {
+    if (params.deliveryMonitoring === "escrow-window" && params.resume.selectorMapping) {
+      assertFixedDeliveryWindowMapping(params.resume.selectorMapping);
+    }
     if (!params.resume.blindingScalar) {
       throw new MissingBlindingScalarError(params.resume.escrowAddress);
     }
@@ -429,6 +437,10 @@ async function buildContext(params: TransferParams): Promise<TransferContext> {
     }),
     fetchCamouflage(params.network.apiServer, escrowType),
   ]);
+  if (params.deliveryMonitoring === "escrow-window") {
+    // A new escrow cannot be probed on-chain before the user funds it.
+    assertFixedDeliveryWindowMapping(camouflage.selectorMapping);
+  }
   if (quote.deployment.escrowType !== escrowType) {
     throw new MirageError(
       "INVALID_PRICING_QUOTE",
@@ -884,6 +896,23 @@ async function* completeTransfer(
 
   checkAbort(params.abortSignal, { escrowAddress: escrow });
   assertAccountUnchanged(walletClient, account, escrow);
+  const readWindow = (head?: { number: bigint; timestamp: bigint }) =>
+    readDeliveryWindow(escrow, publicClient, resume.deployHash, resume.selectorMapping, head);
+  const window = params.deliveryMonitoring === "escrow-window" ? await readWindow() : undefined;
+  async function* observe() {
+    // A reorg can move the same deployment earlier than its saved receipt. The
+    // escrow-window monitor derives its start from the newly verified receipt.
+    const fromBlock = window ? undefined : resume.fromBlock ??
+      (await publicClient.getTransactionReceipt({ hash: resume.deployHash })).blockNumber;
+    yield* deliverySteps({
+      transfers: context.rows, publicClient, fromBlock, maxBlockRange: params.maxBlockRange, signal: params.abortSignal,
+      ...(window ? { window, finalizedWindow: readWindow } : { timeout: params.pollTimeout ?? DEFAULT_POLL_TIMEOUT }),
+    });
+  }
+  if (window?.closed) {
+    yield* observe();
+    return;
+  }
   const admitted = await lookupAdmission({
     apiServer: network.apiServer, chainId: network.chainId, escrowAddress: escrow,
     quoteCommitment: resume.quoteCommitment, networkKey: context.networkKey,
@@ -917,6 +946,14 @@ async function* completeTransfer(
 
     checkAbort(params.abortSignal, { escrowAddress: escrow });
     assertAccountUnchanged(walletClient, account, escrow);
+    if (window) {
+      // Screening or user interaction may have used the last eligible block.
+      const head = await publicClient.getBlock({ blockTag: "latest" });
+      if (head.number >= window.lastBlock || head.timestamp >= window.timestamp) {
+        yield* observe();
+        return;
+      }
+    }
     const response = await submitSignal({
       seed: resume.seed,
       escrowType: resume.escrowType,
@@ -937,29 +974,7 @@ async function* completeTransfer(
     yield { step: "signal", response };
   }
 
-  const fromBlock =
-    resume.fromBlock ??
-    (await publicClient.getTransactionReceipt({ hash: resume.deployHash }))
-      .blockNumber;
-  const completed: TransferEvent[] = [];
-  for await (const delivered of pollTransfers({
-    transfers: context.rows,
-    publicClient,
-    timeout: params.pollTimeout ?? DEFAULT_POLL_TIMEOUT,
-    fromBlock,
-    maxBlockRange: params.maxBlockRange,
-    signal: params.abortSignal,
-  })) {
-    completed.push(delivered.transfer);
-    yield {
-      step: "transfer",
-      transfer: delivered.transfer,
-      row: delivered.row,
-      index: delivered.index,
-      total: context.rows.length,
-    };
-  }
-  yield { step: "complete", transfers: completed };
+  yield* observe();
 }
 
 /** Prepare and execute a transfer in one call. */

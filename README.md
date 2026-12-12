@@ -145,6 +145,16 @@ now requires an API server with the proxy configured.
 
 One ERC-20 row uses `EscrowERC20`, one native row uses `EscrowNativeZK`, and two or more rows use the ZK batch variant of `EscrowBatch`. The SDK commits to each delivery when preparing the transfer. Nomad later proves that each payment matches its commitment. The proof can settle the escrow without publishing which Ethereum transaction paid the recipient. The SDK’s `complete` event means the delivery was observed. Escrow reimbursement may happen later.
 
+#### Historical fixed-window escrows
+
+Set `deliveryMonitoring: "escrow-window"` only for a deployment whose contract exposes both `paymentDeadline()` and `paymentBlockDeadline()`. Preparing a new transfer in this mode requires both getters in its artifact’s selector mapping, before wallet approval or funding. For an existing deployment, keep its original mapping. A known plaintext fixed-window contract can use the standard getter selectors directly.
+
+In this mode a `transfer` step reports a candidate payment at the chain tip. The SDK verifies the mined deployment, scans from the following block through the last eligible block, and rechecks all rows against a common finalized chain. The `complete` step returns the matching transactions in row order. A distinct payment to the same recipient for the same asset and amount can also match. The public payment alone cannot establish which request or node produced it. When the finalized scan finds missing rows, `DeliveryWindowClosedError` includes their zero-based indexes in `pendingRows`. Finality can take longer than the payment window.
+
+For a submitted fixed-window transfer, call `observeTransferDelivery({ publicClient, escrowAddress, selectorMapping, deployHash, transfers, fromBlock, abortSignal })` with the original deployment hash. The optional inclusive cursor narrows the observed range. This read-only generator also finds payments that landed on time when monitoring resumes after the deadline.
+
+Current escrows grant each reservation its own lease. Unfinished rows can receive another bid after a lease expires. Use the default SDK monitoring mode for these deployments. Its `pollTimeout` limits the client’s wait, and a timeout leaves onchain settlement unresolved. [Reservation lease rules](https://github.com/MiragePrivacy/escrow/blob/01baf949900eee6e359f95470b33c4286af4f3eb/README.md#reservation-leases)
+
 ### Cancellation
 
 Pass an `AbortSignal` to cancel mid-transfer:
