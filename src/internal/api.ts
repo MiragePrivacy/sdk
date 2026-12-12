@@ -1,6 +1,7 @@
 import type { Address } from "viem";
 import { ApiError, MirageError } from "../errors.js";
 import type {
+  BatchCapacity,
   EscrowKind,
   ExecutionApproval,
   NetworkConfig,
@@ -132,6 +133,7 @@ export interface PricingPreviewQuote {
   rewardAmount: bigint;
   depositByAsset: Record<string, bigint>;
   msgValue: bigint;
+  capacity?: BatchCapacity;
 }
 
 interface PricingQuoteResponse {
@@ -148,6 +150,12 @@ interface PricingQuoteResponse {
     msg_value: string;
   };
   sealed_pricing_authorization: `0x${string}` | null;
+  batch_solvability?: {
+    solvable: boolean | null;
+    active_node_count: number;
+    reporting_node_count: number;
+    reported_covered_eoa_count: number;
+  };
 }
 
 function parseDepositByAsset(depositByAsset: Record<string, string>): Record<string, bigint> {
@@ -197,6 +205,12 @@ export async function fetchPricingPreview(
     rewardAmount: BigInt(res.deployment.reward_amount),
     depositByAsset: parseDepositByAsset(res.deployment.deposit_by_asset),
     msgValue: BigInt(res.deployment.msg_value),
+    capacity: res.batch_solvability && {
+      solvable: res.batch_solvability.solvable,
+      activeNodeCount: res.batch_solvability.active_node_count,
+      reportingNodeCount: res.batch_solvability.reporting_node_count,
+      reportedCoveredEoaCount: res.batch_solvability.reported_covered_eoa_count,
+    },
   };
 }
 

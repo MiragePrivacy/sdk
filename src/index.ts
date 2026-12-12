@@ -51,6 +51,7 @@ export type {
   AssetAmount,
   FeeRefreshOverrides,
   AssetRequirement,
+  BatchCapacity,
   TransferEvent,
   TransferPreview,
   TransferRow,
