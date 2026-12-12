@@ -2,7 +2,7 @@ import {describe,it,expect,vi} from "vitest";
 import type {Hex} from "viem";
 import vectors from "./fixtures/workspaces.json";
 import {ApiError} from "../src/errors";
-import {HistorySync,HistoryUploadConflict,type SyncCheckpoint} from "../src/workspaces/sync";
+import {HistorySync,HistoryUploadConflict,type SyncCheckpoint,type SyncedHistory} from "../src/workspaces/sync";
 import {advanceHistory,historyRecordId,transferHistory,type TransferHistory} from "../src/workspaces/history";
 import {deriveMemberKeys} from "../src/workspaces/keys";
 import {sealRecord,type EncryptedRecord} from "../src/workspaces/records";
@@ -54,14 +54,40 @@ describe("transfer history sync",()=>{
     expect(a).toEqual(b);expect(f.client.put).toHaveBeenCalledTimes(1);
     expect(a!.record.recordId).toBe(historyRecordId(local().chainId,local().deployTxHash));
   });
-  it("re-reads a competing revision and preserves the other device's hashes",async()=>{
-    const f=setup();const competitor=transferHistory({...local(),approveTxHashes:[`0x${"ee".repeat(32)}`]})!;
-    f.client.put.mockImplementationOnce(async()=>{f.setRemote(await f.make(competitor));throw new ApiError(412,"changed");});
-    const result=await f.sync.importLocal({...local(),approveTxHashes:[`0x${"ff".repeat(32)}`]});
-    expect(result!.record.revision).toBe(2);expect(f.client.record).toHaveBeenCalledTimes(2);
-    const collected:any[]=[];
-    await f.sync.pull({checkpoint:async()=>({grantedEpochs:[]}),commit:async(rows)=>{collected.push(...rows);}});
-    expect(collected[0].body.state.approveTxHashes).toEqual([`0x${"ee".repeat(32)}`,`0x${"ff".repeat(32)}`]);
+  it.each([
+    {status: "success"},
+    {status: "pending", submitTxHash: undefined, totalFeeUsd: 2, networkFeeUsd: 1},
+  ])("re-reads a competing $status revision and preserves the other device's hashes", async prior => {
+    const f = setup();
+    const competitor = transferHistory({...local(), ...prior, approveTxHashes: [`0x${"ee".repeat(32)}`]})!;
+    f.client.put.mockImplementationOnce(async () => {
+      f.setRemote(await f.make(competitor));
+      throw new ApiError(412, "changed");
+    });
+    const result = await f.sync.importLocal({...local(), approveTxHashes: [`0x${"ff".repeat(32)}`], totalFeeUsd: 3, networkFeeUsd: 0});
+    expect(result!.record.revision).toBe(2);
+    expect(f.client.record).toHaveBeenCalledTimes(2);
+
+    const collected: SyncedHistory[] = [];
+    await f.sync.pull({checkpoint: async () => ({grantedEpochs: []}), commit: async rows => { collected.push(...rows); }});
+    expect(collected[0].body.state).toMatchObject({
+      status: "success", totalFeeUsd: "3", networkFeeUsd: "0",
+      approveTxHashes: [`0x${"ee".repeat(32)}`, `0x${"ff".repeat(32)}`],
+    });
+    expect(collected[0].body.log.map(entry => entry.status)).toEqual([prior.status, "success"]);
+  });
+  it("keeps a competing terminal revision when a stale deployment estimate retries", async () => {
+    const f = setup();
+    const completed = transferHistory({...local(), totalFeeUsd: 3, networkFeeUsd: 0})!;
+    const pending = transferHistory({...local(), status: "pending", submitTxHash: undefined, totalFeeUsd: 2, networkFeeUsd: 1})!;
+    f.client.put.mockImplementationOnce(async () => {
+      f.setRemote(await f.make(completed));
+      throw new ApiError(412, "changed");
+    });
+    expect((await f.sync.upload(pending)).record.revision).toBe(1);
+    expect(f.client.put).toHaveBeenCalledTimes(1);
+    await expect(f.sync.upload({...completed, totalFeeUsd: "5"})).rejects.toBeInstanceOf(HistoryUploadConflict);
+    expect(f.client.put).toHaveBeenCalledTimes(1);
   });
   it("leaves the old checkpoint intact when durable cache storage fails",async()=>{
     const f=setup();await f.sync.importLocal(local());let checkpoint:SyncCheckpoint={grantedEpochs:[]};
