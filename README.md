@@ -11,7 +11,7 @@ The API signs an admission receipt when it accepts the encrypted request for del
 For a deployment with approval-time address screening, version 2 admission receipts and per-reservation lease escrows, install this SDK revision with its `viem` peer dependency. It also includes signed workspace history. [Version 2 receipt change](https://github.com/MiragePrivacy/sdk/pull/41) · [Workspace history change](https://github.com/MiragePrivacy/sdk/pull/40)
 
 ```sh
-npm install 'git+https://github.com/MiragePrivacy/sdk.git#9a25b4cd63684963f7c5109981aaca8d11651554' viem
+npm install 'git+https://github.com/MiragePrivacy/sdk.git#43b978032ff346a454f209a85323d37f0a6aabd2' viem
 ```
 
 Match the client to the API and Nomad receipt version. Version 1 receipts signed the funding-based deadlines `executeUntil` and `redeemUntil`. Version 2 omits those fields. Each verifier accepts only its own receipt version and reports `INVALID_ADMISSION` on a mismatch.
@@ -20,7 +20,7 @@ Match the client to the API and Nomad receipt version. Version 1 receipts signed
 | --- | --- | --- |
 | Published npm `@mirageprivacy/sdk@0.6.1` | Separate requests during preparation | Version 1 |
 | Source revision `a70f3f0` | During execution approval after funding | Version 1 |
-| Source revision `9a25b4c` (command above) | During execution approval after funding | Version 2 |
+| Source revision `43b9780` (command above) | During execution approval after funding | Version 2 |
 
 A funded escrow keeps the refund rules of its deployed contract. For a historical escrow with a funding-based 30-minute window, pass `refundPolicy: "fixed-window"` to `getEscrowStatus`. For a per-reservation lease escrow, the default checks whether a node has a live reservation. See [Cancellation](#cancellation).
 
@@ -207,6 +207,8 @@ When updating a cached signed record, use `mergeSignedHistory(cached, incoming)`
 ## Pricing
 
 All amounts are `bigint` in raw token units. Use viem's `parseUnits`/`formatUnits` at the boundary.
+
+For a batch payment, call `previewTransfer({ network, transfers })` before requesting a signed quote. Check `preview.capacity?.solvable`. A value of `true` means current node reports cover the batch, `false` means capacity is insufficient, and `null` means the reports are inconclusive. Single-payment previews omit `capacity`. The API checks capacity again when signing the quote. This field is available in the source revision above. [Batch capacity on transfer previews](https://github.com/MiragePrivacy/sdk/pull/45)
 
 ```ts
 const prepared = await prepareTransfer({ /* ... */ });
