@@ -159,7 +159,7 @@ One ERC-20 row uses `EscrowERC20`, one native row uses `EscrowNativeZK`, and two
 
 ### Cancellation
 
-Pass an `AbortSignal` to cancel mid-transfer:
+Pass an `AbortSignal` to stop local execution and monitoring.
 
 ```ts
 const controller = new AbortController();
@@ -175,11 +175,13 @@ controller.abort();
 
 If aborted before any transactions are sent, `TransferAbortedError` is thrown with no `escrowAddress`. If aborted after escrow deployment, the error includes `escrowAddress` for manual recovery.
 
-Aborting the SDK does not unlock funds on-chain. Escrows refund remaining funds whenever no node holds a live reservation lease: a bond blocks cancellation until it is collected or its lease expires. `getEscrowStatus({ escrowAddress, publicClient, selectorMapping })` reports the reservation at the latest chain block. Preserve the complete selector mapping returned for that deployment.
+Withdrawing the remaining funds requires an onchain transaction from the account that deployed the escrow. The SDK records this account in `deployed.secrets.senderAddress`. When someone reopens the transfer, compare the connected wallet address with the saved address using viem's `isAddressEqual` before offering withdrawal.
+
+`getEscrowStatus({ escrowAddress, publicClient, selectorMapping })` checks the reservation at the latest chain block. For a lease-based escrow, it reports `cancellable: true` when no node holds a live reservation. Preserve the complete selector mapping returned for that deployment.
 
 Escrows deployed while refunds also waited 30 minutes after funding (before per-reservation leases) need `refundPolicy: "fixed-window"`, which additionally checks the contract's collection deadline. That policy rejects failed deadline reads and reports an uninitialized deadline as ineligible.
 
-`cancelTransfer({ escrowAddress, publicClient, walletClient, account, selectorMapping })` simulates the user's exact withdrawal before asking the wallet to submit it, and uses the gas estimate plus 20% headroom. Status describes reservation and deadline eligibility; the simulation also checks the caller and remaining funds. A state change between simulation and inclusion can still cause a revert.
+`cancelTransfer({ escrowAddress, publicClient, walletClient, account, selectorMapping })` simulates the withdrawal from `account`, checking the caller's authority and the remaining funds. If the simulation succeeds, the SDK asks the wallet to submit the transaction with 20% gas headroom. A state change before inclusion can still cause a revert.
 
 ### Resuming a transfer
 
