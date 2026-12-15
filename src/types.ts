@@ -282,6 +282,8 @@ export type TransferStep =
       /** Retain to resume this transfer later; never log or share. */
       secrets: TransferSecrets;
     }
+  /** Emitted as unique participants pass screening. */
+  | { step: "screening"; completed: number; total: number }
   | { step: "compliance"; approval: ExecutionApproval }
   | { step: "signal"; response: string }
   /** Emitted incrementally as each recipient's delivery lands on chain. */

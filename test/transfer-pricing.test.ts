@@ -593,6 +593,40 @@ describe("prepareTransfer pricing flow", () => {
     });
   });
 
+  it("screens every participant individually before requesting approval", async () => {
+    const prepared = await prepareTransfer({
+      transfers: [
+        { tokenAddress: USDC, recipientAddress: RECIPIENT_A, amount: 60n },
+        { tokenAddress: USDC, recipientAddress: RECIPIENT_B, amount: 40n },
+      ],
+      publicClient: {} as any, network, resume: { ...VALID_RESUME, escrowType: "batch" },
+    });
+    const requests: Array<{ path: string; body: any }> = [];
+    globalThis.fetch = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const path = new URL(String(input)).pathname;
+      if (path.endsWith("/admission/lookup")) return new Response(null, { status: 404 });
+      requests.push({ path, body: JSON.parse(String(init?.body)) });
+      if (path === "/execution/screen") return Response.json({ screened: true });
+      return Response.json({ version: 1, chainId: 31337, escrowContract: SENDER,
+        deploymentTxHash: DEPLOY_HASH, quoteCommitment: COMMITMENT });
+    }) as any;
+
+    const completion = prepared.complete({ account: { address: SENDER } } as any);
+    const steps = [];
+    for await (const step of completion) {
+      steps.push(step);
+      if (step.step === "compliance") break;
+    }
+    // Requests that finish together may share one progress step.
+    expect(steps.at(-2)).toEqual({ step: "screening", completed: 3, total: 3 });
+    expect(steps.at(-1)?.step).toBe("compliance");
+    expect(requests.map(({ path }) => path)).toEqual([
+      ...Array(3).fill("/execution/screen"), "/execution/approve",
+    ]);
+    expect(requests.slice(0, 3).map(({ body }) => body.address).sort()).toEqual([SENDER, RECIPIENT_A, RECIPIENT_B]);
+    expect([...requests[3].body.recipients].sort()).toEqual([RECIPIENT_A, RECIPIENT_B]);
+  });
+
   it("resumes an admitted request without recertifying or re-encrypting after quote expiry", async () => {
     const prepared = await prepareTransfer({ tokenAddress: USDC, recipientAddress: RECIPIENT_A,
       amount: 100n, publicClient: {} as any, network, resume: VALID_RESUME });

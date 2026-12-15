@@ -5,6 +5,7 @@
  *   GET  /           — health check
  *   POST /camouflage_escrow — returns real escrow bytecode (uncamouflaged)
  *   POST /pricing/quote — returns an exact escrow deployment quote
+ *   POST /execution/screen — passes every address
  *   POST /execution/approve — returns a quote-bound mock execution approval
  *   ANY  /nomad/{chainId}/* — forwarded to the mock nomad, mirroring the
  *                            real API's nomad proxy
@@ -394,6 +395,13 @@ function createServer(port: number, nomadUrl?: string): http.Server {
           res.end(JSON.stringify({ error: String(error) }));
         }
       });
+      return;
+    }
+
+    if (req.method === "POST" && req.url === "/execution/screen") {
+      req.resume();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ screened: true }));
       return;
     }
 

@@ -294,15 +294,40 @@ export function fetchTransferPreflight(apiServer: string, params: {
   });
 }
 
+interface DeploymentReference {
+  txHash: string;
+  chainId: number;
+  seed: string;
+  escrowType: EscrowKind;
+  quoteCommitment: `0x${string}`;
+}
+
+/**
+ * Screen one quoted participant of a deployed escrow. The API bills only after
+ * verifying the deployment, and repeated requests reuse its stored decision.
+ */
+export function fetchAddressScreening(
+  apiServer: string,
+  params: DeploymentReference & { address: Address },
+): Promise<{ screened: boolean }> {
+  return request(`${apiServer}/execution/screen`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      tx_hash: params.txHash,
+      chain_id: params.chainId,
+      seed: params.seed,
+      escrow_type: params.escrowType,
+      quote_commitment: params.quoteCommitment,
+      address: params.address,
+    }),
+  });
+}
+
 export async function fetchComplianceApproval(
   apiServer: string,
-  params: {
-    txHash: string;
-    chainId: number;
-    seed: string;
-    escrowType: EscrowKind;
-    quoteCommitment: `0x${string}`;
-    /** Every quoted recipient; the API screens them with the deployer. */
+  params: DeploymentReference & {
+    /** Every quoted recipient, in any order. */
     recipients: readonly Address[];
   },
 ): Promise<ComplianceApproval> {
