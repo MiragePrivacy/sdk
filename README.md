@@ -257,35 +257,25 @@ isNativeToken(NATIVE_TOKEN_ADDRESS); // true
 
 ## Service utilities
 
+Use `fetchNetworkStatus(networks.ethereum)` to verify the encryption key with
+the same attestation policy that the SDK uses for Ethereum transfers. It checks
+the Mirage enclave signer and minimum security version and rejects debug enclaves.
+
 ```ts
-import { fetchNetworkKey, fetchApiHealth, fetchTransferLimit } from "@mirageprivacy/sdk";
+import { fetchApiHealth, fetchNetworkStatus, fetchTransferLimit, networks } from "@mirageprivacy/sdk";
 
-// SGX attestation status, fetched through the API's nomad proxy at
-// {apiServer}/nomad/{chainId}. Nodes are not addressed directly.
-const key = await fetchNetworkKey("https://api.mirageprivacy.com", 1);
-// { publicKey, attested, debug, chainId, mrenclave?, mrsigner?, verification? }
+const network = networks.ethereum;
+const key = await fetchNetworkStatus(network);
+// key.verification includes the observed signer and enclave security version.
 
-// Tune the verification policy for a known hardened enclave release.
-const hardenedKey = await fetchNetworkKey("https://api.mirageprivacy.com", 1, {
-  verify: {
-    allowedTcbStatus: [
-      "UpToDate",
-      "SWHardeningNeeded",
-      "ConfigurationAndSWHardeningNeeded",
-    ],
-    allowedAdvisoryIds: ["INTEL-SA-00289", "INTEL-SA-00615"],
-    minimumIsvSvn: 2,
-  },
-});
-
-// Service health and transfer limits
-const health = await fetchApiHealth("https://api.mirageprivacy.com");
-// { status, version?, maxTransferUsd? }
-
-// Per-network transfer limit (USD)
-const limit = await fetchTransferLimit("https://api.mirageprivacy.com", 1);
-// "10000" | null | undefined
+const health = await fetchApiHealth(network.apiServer);
+const limit = await fetchTransferLimit(network.apiServer, network.chainId);
+// limit is a USD amount string, null, or undefined.
 ```
+
+For a stricter security-version floor, set `attestation.minimumIsvSvn` through
+`createNetworkConfig("ethereum", overrides)` and pass that network to
+`fetchNetworkStatus`. The other Ethereum attestation settings carry over.
 
 ## Error handling
 
