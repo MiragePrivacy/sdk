@@ -69,6 +69,7 @@ describe("Full transfer flow", () => {
     expect(stepNames).toContain("fees");
     expect(stepNames).toContain("approve");
     expect(stepNames).toContain("deploy");
+    expect(stepNames).toContain("screening");
     expect(stepNames).toContain("compliance");
     expect(stepNames).toContain("signal");
     expect(stepNames).toContain("transfer");

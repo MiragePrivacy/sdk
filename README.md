@@ -2,16 +2,16 @@
 
 Use the Mirage TypeScript SDK when a recipient needs USDC or USDT at an ordinary Ethereum address and you want to avoid publishing a direct payment from the sender’s wallet. The sender funds an escrow. A Nomad node pays the recipient from its own liquidity. The amounts and timing of both onchain transactions are public and can provide clues about their relationship.
 
-A signed quote shares the sender, recipients, assets, and amounts with the Mirage API. After funding, this client also sends the deployment transaction hash and the quoted recipient addresses together for execution approval. The API identifies the deployer from the transaction and screens the participants. The SDK encrypts the later execution signal for the attested node. See the [SDK overview](https://docs.mirageprivacy.com/developers/sdk/overview/) and [supported tokens and networks](https://docs.mirageprivacy.com/learn/help/tokens-and-networks/).
+A signed quote shares the sender, recipients, assets, and amounts with the Mirage API. After funding, each screening request carries one participant address. Each request identifies the same deployment and quote. The final approval request sends the full recipient list with the deployment transaction hash, which identifies the deployer. The SDK encrypts the later execution signal for the attested node. See the [SDK overview](https://docs.mirageprivacy.com/developers/sdk/overview/) and [supported tokens and networks](https://docs.mirageprivacy.com/learn/help/tokens-and-networks/).
 
 The API signs an admission receipt when it accepts the encrypted request for delivery. The version 2 receipt binds the chain, escrow, quote commitment, ciphertext hash and acceptance time. The SDK verifies the signature against the attested compliance keys. On resume, `prepared.complete()` looks up the original receipt before requesting approval again. Recipient delivery is observed separately onchain.
 
 ## Install
 
-For a deployment with approval-time address screening, version 2 admission receipts and per-reservation lease escrows, install this SDK revision with its `viem` peer dependency. It also includes signed workspace history. [Version 2 receipt change](https://github.com/MiragePrivacy/sdk/pull/41) · [Workspace history change](https://github.com/MiragePrivacy/sdk/pull/40)
+Install this source revision with its `viem` peer dependency when your API serves `POST /execution/screen` on every replica. It supports per-participant screening after funding, version 2 admission receipts, per-reservation escrow leases and signed workspace history. [Per-participant screening](https://github.com/MiragePrivacy/sdk/pull/46) · [Version 2 receipt change](https://github.com/MiragePrivacy/sdk/pull/41) · [Workspace history change](https://github.com/MiragePrivacy/sdk/pull/40)
 
 ```sh
-npm install 'git+https://github.com/MiragePrivacy/sdk.git#43b978032ff346a454f209a85323d37f0a6aabd2' viem
+npm install 'git+https://github.com/MiragePrivacy/sdk.git#2b42cc7ddb0434b404b9ef7e740bb61c411f4ebe' viem
 ```
 
 Match the client to the API and Nomad receipt version. Version 1 receipts signed the funding-based deadlines `executeUntil` and `redeemUntil`. Version 2 omits those fields. Each verifier accepts only its own receipt version and reports `INVALID_ADMISSION` on a mismatch.
@@ -20,18 +20,19 @@ Match the client to the API and Nomad receipt version. Version 1 receipts signed
 | --- | --- | --- |
 | Published npm `@mirageprivacy/sdk@0.6.1` | Separate requests during preparation | Version 1 |
 | Source revision `a70f3f0` | During execution approval after funding | Version 1 |
-| Source revision `43b9780` (command above) | During execution approval after funding | Version 2 |
+| Source revisions `13c8631` and `43b9780` | During execution approval after funding | Version 2 |
+| Source revision `2b42cc7` (command above) | One request per unique participant after funding, then execution approval | Version 2 |
 
 A funded escrow keeps the refund rules of its deployed contract. For a historical escrow with a funding-based 30-minute window, pass `refundPolicy: "fixed-window"` to `getEscrowStatus`. For a per-reservation lease escrow, the default checks whether a node has a live reservation. See [Cancellation](#cancellation).
 
 ## Prepare a USDC payment on Ethereum
 
-Call this function from your payment form with the wallet's EIP-1193 provider, the recipient address, and the amount in USDC. Preparing the payment requests a signed quote before the wallet authorizes any spending.
+Call this function with the wallet's EIP-1193 provider, the recipient address, and the amount in USDC. Each recipient must differ from the funding wallet, including in batches. Preparing the payment requests a signed quote before the wallet authorizes any spending.
 
 ```ts
 import { getTokenMetadata, networks, prepareTransfer } from "@mirageprivacy/sdk";
 import {
-  createPublicClient, createWalletClient, custom, formatUnits, http, parseUnits,
+  createPublicClient, createWalletClient, custom, formatUnits, http, isAddressEqual, parseUnits,
   type Address, type EIP1193Provider,
 } from "viem";
 import { mainnet } from "viem/chains";
@@ -46,6 +47,10 @@ export async function quoteUsdcPayment(
 ) {
   const [account] = await provider.request({ method: "eth_requestAccounts" });
   if (!account) throw new Error("Connect a wallet to prepare a payment.");
+
+  if (isAddressEqual(account, recipient)) {
+    throw new Error("Choose a recipient other than the funding wallet.");
+  }
 
   const walletClient = createWalletClient({ account, chain: mainnet, transport: custom(provider) });
   if (await walletClient.getChainId() !== mainnet.id) {
@@ -150,10 +155,11 @@ now requires an API server with the proxy configured.
 1. **fees** - Public API service fee and exact funding requirements
 2. **approve** - One exact approval per ERC-20 funding asset
 3. **deploy** - Exact API-quoted escrow deployment
-4. **compliance** - Execution approval bound to the deployment and quote
-5. **signal** - Minimal encrypted Signal envelope submission to Nomad
-6. **transfer** - A matching recipient payment observed onchain
-7. **complete** - Matching payments observed for all requested rows
+4. **screening** - `completed` counts unique participants that passed out of `total`. A `skipped` status means the API skips this chain. A `deferred` status sends an eligible older quote to the approval step for screening. Neither status increments the count.
+5. **compliance** - Execution approval bound to the deployment and quote
+6. **signal** - Minimal encrypted Signal envelope submission to Nomad
+7. **transfer** - A matching recipient payment observed onchain
+8. **complete** - Matching payments observed for all requested rows
 
 One ERC-20 row uses `EscrowERC20`, one native row uses `EscrowNativeZK`, and two or more rows use the ZK batch variant of `EscrowBatch`. The SDK commits to each delivery when preparing the transfer. Nomad later proves that each payment matches its commitment. The proof can settle the escrow without publishing which Ethereum transaction paid the recipient. The SDK emits `complete` as soon as it has observed every row. At that point a block reorganization can still affect a payment. Applications that require Ethereum finality should wait for the reported payments to be finalized. Escrow reimbursement may happen later.
 
@@ -194,7 +200,7 @@ const prepared = await prepareTransfer({
 });
 
 for await (const event of prepared.execute()) {
-  // picks up from compliance/signal step
+  // Checks admission before resuming screening or monitoring delivery.
 }
 ```
 
@@ -322,10 +328,9 @@ UNLICENSED
 
 ### Screening and transfer admission
 
-Address screening happens on the API inside `POST /execution/approve`, after the
-escrow is deployed and matched to its signed quote. The SDK sends the quoted
-recipients with that request and makes no separate screening call. A rejected
-address therefore surfaces as a `403` at approval, after wallet funding.
+After funding, the SDK requests `POST /execution/screen` separately for the sender and each unique recipient. It shuffles the participants and omits their roles. Each request includes the same deployment transaction hash and quote commitment. The SDK then submits all quoted recipients in shuffled order to `POST /execution/approve`. The signed pricing request already supplied the full plan, and the funding transaction identifies the deployer.
+
+The API reuses stored screening decisions for that quote. Temporary failures can cause retries. A rejection after funding stops new checks and prevents execution approval. On resume the SDK first checks for an existing admission receipt. An admitted transfer bypasses screening and approval.
 
 `fetchTransferPreflight(apiServer, { chainId, escrowType, signals })` accepts
 signals of `{ asset, execution_mode, amounts }`, without participant addresses.
@@ -334,10 +339,7 @@ Signed quotes repeat admission internally; a standalone preflight is not an
 execution authorization or a liquidity reservation.
 Fee previews strip recipient fields before sending the request.
 
-The signed pricing API receives the full transfer plan. Execution approval also
-associates the quoted recipient list with the public funding transaction that
-identifies the deployer. A fee preview sends amounts and assets before either
-of those steps.
+Roll out the screening route on every API replica before adopting this client. The upgraded API can screen missing participants inside approval for clients using the previous version 2 flow, or for an eligible quote that returns `deferred`. Other admission requirements still apply. If an older quote lacks the sender-exclusion check, obtain a fresh quote for a new transfer. For an already funded escrow, check its [cancellation rules](#cancellation).
 
 
 ### Early-access whitelist removal
