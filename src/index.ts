@@ -52,6 +52,7 @@ export type {
   AssetRequirement,
   BatchCapacity,
   TransferEvent,
+  TransferDeliveryTiming,
   TransferPreview,
   TransferRow,
   TransferSecrets,
