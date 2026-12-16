@@ -120,6 +120,10 @@ function assertDistinctRows(rows: TransferRow[]): void {
 function assertRecipients(sender: Address, rows: TransferRow[]): void {
   assertDistinctRows(rows);
   for (const { recipientAddress } of rows) {
+    // Hashing accepts any string, so a malformed address would still commit.
+    if (!isAddress(recipientAddress)) {
+      throw new MirageError("INVALID_PARAMS", `Invalid recipient address: ${recipientAddress}`);
+    }
     if (recipientAddress.toLowerCase() === sender.toLowerCase()) {
       throw new MirageError("SELF_TRANSFER", "The sending wallet cannot be a recipient");
     }

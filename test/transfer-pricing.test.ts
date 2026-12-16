@@ -983,6 +983,29 @@ describe("zk intent", () => {
     expect(pricingBody).toBe(quoted);
   });
 
+  it.each([
+    ["truncated", `0x${"11".repeat(19)}`],
+    ["overlong", `0x${"11".repeat(21)}`],
+    ["non-hex", `0x${"zz".repeat(20)}`],
+    ["a name", "vitalik.eth"],
+    ["mischecksummed", "0xD8dA6BF26964aF9D7eEd9e03E53415D37aA96045"],
+  ])("rejects a %s recipient before any quote or update", async (_label, recipient) => {
+    const publicClient = { getTransactionCount: vi.fn().mockResolvedValue(5) } as any;
+    const row = { tokenAddress: USDC, recipientAddress: RECIPIENT_A, amount: 100n };
+    const bad = { ...row, recipientAddress: recipient as `0x${string}` };
+    const prepare = (transfers: typeof row[]) =>
+      prepareTransfer({ transfers, senderAddress: SENDER, publicClient, network });
+    for (const transfers of [[bad], [row, bad]]) {
+      await expect(prepare(transfers)).rejects.toMatchObject({ code: "INVALID_PARAMS" });
+    }
+    expect(pricingBody).toBeUndefined();
+
+    const prepared = await prepare([row]);
+    const quoted = pricingBody;
+    await expect(prepared.updateTransfers([bad])).rejects.toMatchObject({ code: "INVALID_PARAMS" });
+    expect(pricingBody).toBe(quoted);
+  });
+
   it("refreshes intent commitments when the pending deployment nonce changes", async () => {
     const scalar = `0x${"01".repeat(32)}` as const;
     const signerSpy = vi.spyOn(bond, "deriveBlindedSigners").mockReturnValue({
