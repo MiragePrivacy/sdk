@@ -82,11 +82,11 @@ When you notice a needed change, improvement, or technical debt:
 The SDK implements the following private transfer flow:
 
 1. **Prepare**: Preserve row order, group rows into Signals by asset, fetch Nomad's attested network key, and derive one blinded signer per row.
-2. **Quote**: Send the chain, sender, ordered Signals, execution modes, and blinded signers to `/pricing/quote`.
+2. **Quote**: Send the chain, sender, ordered Signals, execution modes, blinded signers, intent commitments, and participant commitments to `/pricing/quote`. Never send recipient addresses: the API learns each one only when it is screened.
 3. **Approve**: Approve each non-native asset using the exact amount returned in `depositByAsset`.
 4. **Deploy**: Deploy the API-provided escrow constructor with the exact quoted native `msgValue`.
-5. **Compliance**: After deployment, screen the sender and each recipient with individual `/execution/screen` requests in random order, then submit the quoted recipients to `/execution/approve` for a quote-bound execution approval. Never screen before deployment: each address is billed.
-6. **Signal**: Encrypt a minimal Signal envelope with Nomad's attested network key and submit it to `/signal`.
+5. **Compliance**: After deployment, screen the sender and each recipient with individual `/execution/screen` requests in random order, then call `/execution/approve`, without participant addresses, for a quote-bound execution approval. Never screen before deployment: each address is billed.
+6. **Signal**: Encrypt a minimal Signal envelope, including the recipients in signed row order, with Nomad's attested network key and submit it to `/signal`.
 7. **Complete**: Poll and emit each recipient delivery, followed by the final completion event.
 
 A one-row ERC-20 request uses `EscrowERC20`, a one-row native request uses `EscrowNative`, and two or more rows use `EscrowBatch`. The selected type is sent to both pricing and camouflage and is retained for compliance and resume.

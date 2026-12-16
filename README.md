@@ -139,7 +139,7 @@ now requires an API server with the proxy configured.
 1. **fees** - Public API service fee and exact funding requirements
 2. **approve** - One exact approval per ERC-20 funding asset
 3. **deploy** - Exact API-quoted escrow deployment
-4. **screening** - `status: "screening"` with progress as each unique participant passes (`completed` of `total`). `status: "skipped"` means the API does not screen this chain, and `"deferred"` means the quote predates per-address screening and the approval request screens it. Neither counts toward `completed`
+4. **screening** - `status: "screening"` with progress as each unique participant passes (`completed` of `total`). `status: "skipped"` means the API does not screen this chain and does not count toward `completed`
 5. **compliance** - Execution approval bound to the deployment and quote
 6. **signal** - Minimal encrypted Signal envelope submission to Nomad
 7. **complete** - Transfer event observed on-chain
@@ -313,7 +313,10 @@ Address screening is billed per address, so the API performs it only after the
 escrow is deployed and matched to its signed quote. The SDK sends one
 `POST /execution/screen` request per unique participant (the sender and every
 recipient), in random order and without stating roles, then requests
-`POST /execution/approve`. Decisions are stored with the quote, so retries and
+`POST /execution/approve` without any participant addresses. Signed quotes carry
+a salted commitment per participant instead of addresses, and each screening
+request opens one of them. The recipient list is sent only inside the signal
+encrypted to Nomad's enclave. Decisions are stored with the quote, so retries and
 resumed transfers are not screened twice. A rejected address surfaces as a `403`
 after wallet funding and stops further screening.
 
@@ -322,12 +325,9 @@ signals of `{ asset, execution_mode, amounts }`, without participant addresses.
 It reports amount policy and capacity as a snapshot.
 Signed quotes repeat admission internally; a standalone preflight is not an
 execution authorization or a liquidity reservation.
-Fee previews strip recipient fields before sending the request.
 
-This SDK requires an API release that serves `/execution/screen`. Deploy the API
-to every replica first; it continues to accept older SDKs that call only
-`/execution/approve`. Quotes issued before that upgrade are reported as `deferred`,
-so their funded transfers complete through the approval request. Coordinate frontend #358 so fee display uses previews instead of signed
+This SDK requires API and Nomad releases that use version 2 pricing
+authorizations. Release those first. Coordinate frontend #358 so fee display uses previews instead of signed
 transfer preparation. API #103 / SDK #15 change escrow constructors and need a
 separate rebase; retain the quote-bound screening coverage through that change.
 
