@@ -4,12 +4,12 @@ const A = "0x1111111111111111111111111111111111111111" as const;
 const B = "0x2222222222222222222222222222222222222222" as const;
 const H = `0x${"11".repeat(32)}` as const;
 beforeEach(() => vi.restoreAllMocks());
-it("sends the quoted recipients to the approval endpoint for screening", async () => {
+it("requests approval without participant addresses", async () => {
   globalThis.fetch=vi.fn().mockResolvedValue({ok:true,json:async()=>({})});
-  await fetchComplianceApproval("https://api.test", {txHash:H,chainId:1,seed:H,escrowType:"batch",quoteCommitment:H,recipients:[A,B]});
+  await fetchComplianceApproval("https://api.test", {txHash:H,chainId:1,seed:H,escrowType:"batch",quoteCommitment:H});
   const [url,init]=vi.mocked(fetch).mock.calls[0];
   expect(url).toBe("https://api.test/execution/approve");
-  expect(JSON.parse(String(init?.body))).toEqual({tx_hash:H,chain_id:1,seed:H,escrow_type:"batch",quote_commitment:H,recipients:[A,B]});
+  expect(JSON.parse(String(init?.body))).toEqual({tx_hash:H,chain_id:1,seed:H,escrow_type:"batch",quote_commitment:H});
 });
 it("copies only amount fields into preflight even when extra participant fields are supplied", async () => {
   globalThis.fetch=vi.fn().mockResolvedValue({ok:true,json:async()=>({})});

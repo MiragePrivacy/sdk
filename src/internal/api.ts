@@ -323,18 +323,16 @@ export async function fetchAddressScreening(
       address: params.address,
     }),
   });
-  if (status !== "passed" && status !== "skipped" && status !== "deferred") {
+  if (status !== "passed" && status !== "skipped") {
     throw new ApiError(502, "Unrecognized address screening status");
   }
   return status;
 }
 
+/** Request approval once every quoted participant has been screened. */
 export async function fetchComplianceApproval(
   apiServer: string,
-  params: DeploymentReference & {
-    /** Every quoted recipient, in any order. */
-    recipients: readonly Address[];
-  },
+  params: DeploymentReference,
 ): Promise<ComplianceApproval> {
   const body: Record<string, unknown> = {
     tx_hash: params.txHash,
@@ -342,7 +340,6 @@ export async function fetchComplianceApproval(
     seed: params.seed,
     escrow_type: params.escrowType,
     quote_commitment: params.quoteCommitment,
-    recipients: params.recipients,
   };
 
   return request<ComplianceApproval>(`${apiServer}/execution/approve`, {

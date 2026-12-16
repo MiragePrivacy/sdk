@@ -624,10 +624,13 @@ describe("prepareTransfer pricing flow", () => {
       ...Array(3).fill("/execution/screen"), "/execution/approve",
     ]);
     expect(requests.slice(0, 3).map(({ body }) => body.address).sort()).toEqual([SENDER, RECIPIENT_A, RECIPIENT_B]);
-    expect([...requests[3].body.recipients].sort()).toEqual([RECIPIENT_A, RECIPIENT_B]);
+    const approval = JSON.stringify(requests[3].body).toLowerCase();
+    for (const participant of [SENDER, RECIPIENT_A, RECIPIENT_B]) {
+      expect(approval).not.toContain(participant.toLowerCase());
+    }
   });
 
-  it.each(["skipped", "deferred"] as const)("requests approval after one %s screening response", async status => {
+  it("requests approval after one skipped screening response", async () => {
     const prepared = await prepareTransfer({
       transfers: [
         { tokenAddress: USDC, recipientAddress: RECIPIENT_A, amount: 60n },
@@ -640,7 +643,7 @@ describe("prepareTransfer pricing flow", () => {
       const path = new URL(String(input)).pathname;
       if (path.endsWith("/admission/lookup")) return new Response(null, { status: 404 });
       paths.push(path);
-      if (path === "/execution/screen") return Response.json({ status });
+      if (path === "/execution/screen") return Response.json({ status: "skipped" });
       return Response.json({ version: 1, chainId: 31337, escrowContract: SENDER,
         deploymentTxHash: DEPLOY_HASH, quoteCommitment: COMMITMENT });
     }) as any;
@@ -650,7 +653,7 @@ describe("prepareTransfer pricing flow", () => {
       steps.push(step);
       if (step.step === "compliance") break;
     }
-    expect(steps[0]).toEqual({ step: "screening", status, completed: 0, total: 3 });
+    expect(steps[0]).toEqual({ step: "screening", status: "skipped", completed: 0, total: 3 });
     expect(steps.map(({ step }) => step)).toEqual(["screening", "compliance"]);
     expect(paths).toEqual(["/execution/screen", "/execution/approve"]);
   });
