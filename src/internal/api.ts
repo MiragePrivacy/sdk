@@ -2,6 +2,7 @@ import type { Address } from "viem";
 import { isErc3009Asset } from "./erc3009.js";
 import { ApiError, MirageError } from "../errors.js";
 import type {
+  AddressScreeningStatus,
   BatchCapacity,
   EscrowKind,
   FundingMode,
@@ -339,16 +340,46 @@ export function fetchTransferPreflight(apiServer: string, params: {
   });
 }
 
+interface DeploymentReference {
+  fundingMode?: FundingMode;
+  txHash: string;
+  chainId: number;
+  seed: string;
+  escrowType: EscrowKind;
+  quoteCommitment: `0x${string}`;
+}
+
+/**
+ * Screen one quoted participant of a deployed escrow. The API bills only after
+ * verifying the deployment, and repeated requests reuse its stored decision.
+ */
+export async function fetchAddressScreening(
+  apiServer: string,
+  params: DeploymentReference & { address: Address },
+): Promise<AddressScreeningStatus> {
+  const { status } = await request<{ status: AddressScreeningStatus }>(`${apiServer}/execution/screen`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      tx_hash: params.txHash,
+      chain_id: params.chainId,
+      seed: params.seed,
+      escrow_type: params.escrowType,
+      ...fundingFields(params.fundingMode),
+      quote_commitment: params.quoteCommitment,
+      address: params.address,
+    }),
+  });
+  if (status !== "passed" && status !== "skipped" && status !== "deferred") {
+    throw new ApiError(502, "Unrecognized address screening status");
+  }
+  return status;
+}
+
 export async function fetchComplianceApproval(
   apiServer: string,
-  params: {
-    txHash: string;
-    chainId: number;
-    seed: string;
-    escrowType: EscrowKind;
-    fundingMode?: FundingMode;
-    quoteCommitment: `0x${string}`;
-    /** Every quoted recipient; the API screens them with the deployer. */
+  params: DeploymentReference & {
+    /** Every quoted recipient, in any order. */
     recipients: readonly Address[];
   },
 ): Promise<ComplianceApproval> {

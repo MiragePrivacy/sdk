@@ -98,6 +98,8 @@ authorization that produced the deployed constructor.
 
 For native Circle USDC on Ethereum or Sepolia, pass `fundingMode: "erc3009"` to `previewTransfer` and `prepareTransfer`. Display the selected `.fundingMode` from the preview or prepared fees. The SDK requests a new allowance quote if the server does not support signed receipt funding. Other ERC-20s continue to use ordinary allowances.
 
+Enable receipt funding only when every API replica supports that deployment type on both `/execution/screen` and `/execution/approve`. For a receipt-funded escrow, both requests carry `funding_mode: "erc3009"`. Allowance-funded requests omit the field.
+
 In receipt mode, `approve()` first asks the wallet to sign Circle's `ReceiveWithAuthorization` for the exact USDC deposit and predicted escrow. It yields an `authorize` event, which has no transaction hash. Each remaining ERC-20 requires one allowance. The deployment consumes the USDC signature and funds the escrow atomically. The signature stays inside the prepared transfer until submission, so the application must retain that instance through deployment. After a rejected or unsupported signature, the application can offer a fresh review using `fundingMode: "allowance"`. The SDK does not submit an allowance in response to a signing failure.
 
 To recover a deployment across a reload or a lost wallet response, pass a third
@@ -143,9 +145,10 @@ now requires an API server with the proxy configured.
 1. **fees** - Public API service fee and exact funding requirements
 2. **authorize / approve** - An optional USDC typed signature, followed by one on-chain approval per remaining ERC-20 funding asset
 3. **deploy** - Exact API-quoted escrow deployment
-4. **compliance** - Execution approval bound to the deployment and quote
-5. **signal** - Minimal encrypted Signal envelope submission to Nomad
-6. **complete** - Transfer event observed on-chain
+4. **screening** - `status: "screening"` with progress as each unique participant passes (`completed` of `total`). `status: "skipped"` means the API does not screen this chain, and `"deferred"` means the quote predates per-address screening and the approval request screens it. Neither counts toward `completed`
+5. **compliance** - Execution approval bound to the deployment and quote
+6. **signal** - Minimal encrypted Signal envelope submission to Nomad
+7. **complete** - Transfer event observed on-chain
 
 One ERC-20 row uses `EscrowERC20`, one native row uses `EscrowNativeZK`, and two or more rows use the ZK batch variant of `EscrowBatch`. The SDK commits to each delivery when preparing the transfer. Nomad later proves that each payment matches its commitment. The proof can settle the escrow without publishing which Ethereum transaction paid the recipient. The SDK’s `complete` event means the delivery was observed. Escrow reimbursement may happen later.
 
@@ -312,10 +315,13 @@ UNLICENSED
 
 ### Screening and transfer admission
 
-Address screening happens on the API inside `POST /execution/approve`, after the
-escrow is deployed and matched to its signed quote. The SDK sends the quoted
-recipients with that request and makes no separate screening call. A rejected
-address therefore surfaces as a `403` at approval, after wallet funding.
+Address screening is billed per address, so the API performs it only after the
+escrow is deployed and matched to its signed quote. The SDK sends one
+`POST /execution/screen` request per unique participant (the sender and every
+recipient), in random order and without stating roles, then requests
+`POST /execution/approve`. Decisions are stored with the quote, so retries and
+resumed transfers are not screened twice. A rejected address surfaces as a `403`
+after wallet funding and stops further screening.
 
 `fetchTransferPreflight(apiServer, { chainId, escrowType, signals })` accepts
 signals of `{ asset, execution_mode, amounts }`, without participant addresses.
@@ -324,9 +330,10 @@ Signed quotes repeat admission internally; a standalone preflight is not an
 execution authorization or a liquidity reservation.
 Fee previews strip recipient fields before sending the request.
 
-This SDK requires the API release that screens inside `/execution/approve`; the
-separate `/compliance/screen` and `/compliance` routes are removed. Deploy the
-API and this SDK together. Coordinate frontend #358 so fee display uses previews instead of signed
+This SDK requires an API release that serves `/execution/screen`. Deploy the API
+to every replica first; it continues to accept older SDKs that call only
+`/execution/approve`. Quotes issued before that upgrade are reported as `deferred`,
+so their funded transfers complete through the approval request. Coordinate frontend #358 so fee display uses previews instead of signed
 transfer preparation. API #103 / SDK #15 change escrow constructors and need a
 separate rebase; retain the quote-bound screening coverage through that change.
 
