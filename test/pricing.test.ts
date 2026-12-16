@@ -9,7 +9,6 @@ import { ApiError } from "../src/errors.js";
 
 const SENDER = "0x0000000000000000000000000000000000000001" as const;
 const TOKEN = "0x0000000000000000000000000000000000000002" as const;
-const RECIPIENT = "0x0000000000000000000000000000000000000003" as const;
 const SIGNER = "0x0000000000000000000000000000000000000004" as const;
 const COMMITMENT = `0x${"11".repeat(32)}` as `0x${string}`;
 const DEPLOY_HASH = `0x${"22".repeat(32)}` as `0x${string}`;
@@ -58,7 +57,7 @@ describe("fetchPricingQuote", () => {
       {
         asset: TOKEN,
         execution_mode: "private" as const,
-        items: [{ client_row_id: "row-0", recipient: RECIPIENT, amount: "1000" }],
+        items: [{ client_row_id: "row-0", amount: "1000" }],
       },
     ];
     const quote = await fetchPricingQuote("https://api.test", {
@@ -66,6 +65,7 @@ describe("fetchPricingQuote", () => {
       sender: SENDER,
       escrowType: "erc20",
       blindedSigners: [SIGNER],
+      participants: [COMMITMENT, DEPLOY_HASH],
       signals,
       ...({ accessToken: "legacy-token" } as Record<string, unknown>),
     });
@@ -79,6 +79,7 @@ describe("fetchPricingQuote", () => {
       sender: SENDER,
       escrow_type: "erc20",
       blinded_signers: [SIGNER],
+      participants: [COMMITMENT, DEPLOY_HASH],
       signals,
     });
   });
@@ -105,7 +106,6 @@ describe("fetchComplianceApproval", () => {
         seed: `0x${"55".repeat(32)}`,
         escrowType: "batch",
         quoteCommitment: COMMITMENT,
-        recipients: [],
       }),
     ).resolves.toEqual(approval);
 
@@ -134,7 +134,7 @@ describe("removed early-access gate", () => {
       text: async () => JSON.stringify({ error: "Transfer exceeds configured limit" }),
     }) as any;
     const request = fetchPricingQuote("https://api.test", {
-      chainId: 1, sender: SENDER, escrowType: "erc20", blindedSigners: [SIGNER], signals: [],
+      chainId: 1, sender: SENDER, escrowType: "erc20", blindedSigners: [SIGNER], participants: [], signals: [],
     });
     await expect(request).rejects.toBeInstanceOf(ApiError);
     await expect(request).rejects.toMatchObject({ code: "API_ERROR", statusCode: 403 });

@@ -6,6 +6,7 @@ import { MissingBlindingScalarError } from "../src/errors.js";
 import type { ExecutionApproval, NetworkKeyStatus } from "../src/types.js";
 
 const ESCROW = "0x00000000000000000000000000000000000000ff" as const;
+const RECIPIENT = "0x0000000000000000000000000000000000000003" as const;
 const SCALAR = `0x${"ab".repeat(32)}` as `0x${string}`;
 const SEALED = `0x${"cd".repeat(32)}` as `0x${string}`;
 const COMMITMENT = `0x${"11".repeat(32)}` as `0x${string}`;
@@ -45,6 +46,7 @@ const baseParams = {
   escrowType: "batch" as const,
   escrowAddress: ESCROW,
   blindingScalar: SCALAR,
+  recipients: [RECIPIENT],
   sealedPricingAuthorization: SEALED,
   executionApproval,
   apiServer: "http://api.test",
@@ -65,6 +67,7 @@ describe("submitSignal", () => {
       escrowType: "batch",
       escrowContract: ESCROW,
       blindingScalar: SCALAR,
+      recipients: [RECIPIENT],
       sealedPricingAuthorization: SEALED,
       executionApproval,
     });

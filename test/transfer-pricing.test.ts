@@ -409,7 +409,7 @@ describe("prepareTransfer pricing flow", () => {
       {
         asset: USDC,
         execution_mode: "private",
-        items: [{ client_row_id: "row-0", recipient: RECIPIENT_A, amount: "100" }],
+        items: [{ client_row_id: "row-0", amount: "100" }],
       },
     ]);
     expect(prepared.fees.serviceFee).toEqual({ asset: USDC, amount: 25n });
@@ -488,6 +488,12 @@ describe("prepareTransfer pricing flow", () => {
     ]);
     expect(pricingBody.signals[0].execution_mode).toBe("native");
     expect(pricingBody.signals[0].items).toHaveLength(2);
+    // Three participants across three rows: the repeated recipient is listed once.
+    expect(pricingBody.participants).toHaveLength(3);
+    expect(pricingBody.participants).toEqual([...new Set(pricingBody.participants)].sort());
+    for (const recipient of [RECIPIENT_A, RECIPIENT_B]) {
+      expect(JSON.stringify(pricingBody).toLowerCase()).not.toContain(recipient.slice(2).toLowerCase());
+    }
     expect(pricingBody.signals[1].execution_mode).toBe("private");
     expect(prepared.fees.rewardAsset).toBe(NATIVE_TOKEN_ADDRESS);
   });
@@ -959,6 +965,24 @@ describe("zk intent", () => {
     expect(pricingBody).toBeUndefined();
   });
 
+  it("rejects recipients the enclave would refuse before any quote or update", async () => {
+    const publicClient = { getTransactionCount: vi.fn().mockResolvedValue(5) } as any;
+    const row = { tokenAddress: USDC, recipientAddress: RECIPIENT_A, amount: 100n };
+    const self = { ...row, recipientAddress: SENDER };
+    const zero = { ...row, recipientAddress: NATIVE_TOKEN_ADDRESS };
+    const prepare = (transfers: typeof row[]) =>
+      prepareTransfer({ transfers, senderAddress: SENDER, publicClient, network });
+    await expect(prepare([row, self])).rejects.toMatchObject({ code: "SELF_TRANSFER" });
+    await expect(prepare([row, zero])).rejects.toMatchObject({ code: "INVALID_PARAMS" });
+    expect(pricingBody).toBeUndefined();
+
+    const prepared = await prepare([row, { ...row, amount: 200n }]);
+    const quoted = pricingBody;
+    await expect(prepared.updateTransfers([row, self])).rejects.toMatchObject({ code: "SELF_TRANSFER" });
+    await expect(prepared.updateTransfers([row, row])).rejects.toMatchObject({ code: "INVALID_PARAMS" });
+    expect(pricingBody).toBe(quoted);
+  });
+
   it("refreshes intent commitments when the pending deployment nonce changes", async () => {
     const scalar = `0x${"01".repeat(32)}` as const;
     const signerSpy = vi.spyOn(bond, "deriveBlindedSigners").mockReturnValue({
@@ -1013,10 +1037,11 @@ it("requotes changed recipients without a screening request", async () => {
   const prepared = await prepareTransfer({tokenAddress:USDC,recipientAddress:RECIPIENT_A,amount:100n,
     senderAddress:SENDER,publicClient:{ getTransactionCount: vi.fn().mockResolvedValue(5) } as any,network});
   const initialCommitment = pricingBody.intent.commitment;
+  const initialParticipants = pricingBody.participants;
   vi.mocked(fetch).mockClear();
   await prepared.updateTransfers([{tokenAddress:USDC,recipientAddress:RECIPIENT_B,amount:100n}]);
   expect(vi.mocked(fetch).mock.calls.some(([url])=>String(url).endsWith("/compliance/screen"))).toBe(false);
-  expect(pricingBody.signals[0].items[0].recipient).toBe(RECIPIENT_B);
+  expect(pricingBody.participants).not.toEqual(initialParticipants);
   expect(pricingBody.intent.commitment).toMatch(/^0x[0-9a-f]{64}$/);
   expect(pricingBody.intent.commitment).not.toBe(initialCommitment);
 });
