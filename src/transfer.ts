@@ -35,6 +35,7 @@ import type {
   ZkIntentRequest,
 } from "./internal/api.js";
 import {
+  fetchAddressScreening,
   fetchComplianceApproval,
   fetchNetworkKey,
   fetchCamouflage,
@@ -56,6 +57,7 @@ import type { IntentOpening as ZkIntentOpening } from "./internal/zk.js";
 import { submitSignal } from "./internal/nomad.js";
 import { lookupAdmission } from "./internal/admission.js";
 import { pollTransfers } from "./internal/poll.js";
+import { screenAddresses, secureShuffle } from "./internal/screening.js";
 import { checkAbort } from "./internal/abort.js";
 import { assertAccountUnchanged, getAccount } from "./internal/account.js";
 import { isNativeToken } from "./token.js";
@@ -892,13 +894,28 @@ async function* completeTransfer(
   if (admitted) {
     yield { step: "signal", response: JSON.stringify({ status: "admitted", admissionReceipt: admitted }) };
   } else {
-    const executionApproval = await fetchComplianceApproval(network.apiServer, {
+    const deployment = {
       txHash: resume.deployHash,
       chainId: network.chainId,
       seed: resume.seed,
       escrowType: resume.escrowType,
       quoteCommitment: resume.quoteCommitment,
-      recipients: context.rows.map(row => row.recipientAddress),
+    };
+    const recipients = context.rows.map(row => row.recipientAddress);
+    for await (const progress of screenAddresses({
+      addresses: [context.sender, ...recipients],
+      screen: address => fetchAddressScreening(network.apiServer, { ...deployment, address }),
+      onAbortCheck: () => {
+        checkAbort(params.abortSignal, { escrowAddress: escrow });
+        assertAccountUnchanged(walletClient, account, escrow);
+      },
+    })) {
+      yield { step: "screening", ...progress };
+    }
+    checkAbort(params.abortSignal, { escrowAddress: escrow });
+    const executionApproval = await fetchComplianceApproval(network.apiServer, {
+      ...deployment,
+      recipients: secureShuffle(recipients),
     });
     if (
       executionApproval.chainId !== network.chainId ||
