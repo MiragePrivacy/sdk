@@ -1,5 +1,6 @@
 import type { Address } from "viem";
 import { ApiError } from "../errors.js";
+import type { AddressScreeningStatus, ScreeningProgress } from "../types.js";
 
 const CONCURRENCY = 4;
 const RETRY_DELAYS_MS = [1_000, 2_000, 4_000];
@@ -25,27 +26,38 @@ function isRetryable(error: unknown): boolean {
 
 /**
  * Screens each unique address in its own request, in random order, and yields
- * progress counts. The first request runs alone because it binds the quote to
- * the deployment. Stops starting requests after the first failure.
+ * progress. The first request runs alone because it binds the quote to the
+ * deployment. Stops starting requests after the first failure, or once the API
+ * reports that checks are skipped or left to the approval request.
  */
 export async function* screenAddresses(params: {
   addresses: readonly Address[];
-  screen: (address: Address) => Promise<unknown>;
+  screen: (address: Address) => Promise<AddressScreeningStatus>;
   onAbortCheck: () => void;
-}): AsyncGenerator<{ completed: number; total: number }> {
+}): AsyncGenerator<ScreeningProgress> {
   const queue = secureShuffle([
     ...new Map(params.addresses.map((address) => [address.toLowerCase(), address])).values(),
   ]);
   const total = queue.length;
   const active = new Set<Promise<void>>();
+  let status: ScreeningProgress["status"] = "screening";
   let completed = 0;
+  let settled = 0;
+  let reported = 0;
   let stopped = false;
+  let failure: { error: unknown } | undefined;
 
   async function run(address: Address): Promise<void> {
     for (let attempt = 0; ; attempt++) {
       params.onAbortCheck();
       try {
-        await params.screen(address);
+        const result = await params.screen(address);
+        if (result === "passed") {
+          completed++;
+        } else {
+          status = result;
+          queue.length = 0;
+        }
         return;
       } catch (error) {
         if (stopped || attempt >= RETRY_DELAYS_MS.length || !isRetryable(error)) throw error;
@@ -55,21 +67,30 @@ export async function* screenAddresses(params: {
     }
   }
 
+  function start(address: Address): void {
+    const task = run(address)
+      .catch((error) => {
+        // Recorded here so it takes effect even while the consumer is paused.
+        failure ??= { error };
+        stopped = true;
+      })
+      .then(() => {
+        active.delete(task);
+        settled++;
+      });
+    active.add(task);
+  }
+
   try {
-    while (queue.length > 0 || active.size > 0) {
-      const limit = completed === 0 ? 1 : CONCURRENCY;
-      while (queue.length > 0 && active.size < limit) {
-        const task = run(queue.pop()!).then(() => {
-          active.delete(task);
-          completed++;
-        });
-        // A sibling may fail after the race below has already rejected.
-        task.catch(() => {});
-        active.add(task);
-      }
-      await Promise.race(active);
-      yield { completed, total };
+    while (!failure && (queue.length > 0 || active.size > 0 || reported < settled)) {
+      const limit = settled === 0 ? 1 : CONCURRENCY;
+      while (queue.length > 0 && active.size < limit) start(queue.pop()!);
+      if (reported === settled) await Promise.race(active);
+      if (failure) break;
+      reported = settled;
+      yield { status, completed, total };
     }
+    if (failure) throw failure.error;
   } finally {
     stopped = true;
   }

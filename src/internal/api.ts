@@ -1,6 +1,7 @@
 import type { Address } from "viem";
 import { ApiError, MirageError } from "../errors.js";
 import type {
+  AddressScreeningStatus,
   BatchCapacity,
   EscrowKind,
   ExecutionApproval,
@@ -306,11 +307,11 @@ interface DeploymentReference {
  * Screen one quoted participant of a deployed escrow. The API bills only after
  * verifying the deployment, and repeated requests reuse its stored decision.
  */
-export function fetchAddressScreening(
+export async function fetchAddressScreening(
   apiServer: string,
   params: DeploymentReference & { address: Address },
-): Promise<{ screened: boolean }> {
-  return request(`${apiServer}/execution/screen`, {
+): Promise<AddressScreeningStatus> {
+  const { status } = await request<{ status: AddressScreeningStatus }>(`${apiServer}/execution/screen`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
@@ -322,6 +323,10 @@ export function fetchAddressScreening(
       address: params.address,
     }),
   });
+  if (status !== "passed" && status !== "skipped" && status !== "deferred") {
+    throw new ApiError(502, "Unrecognized address screening status");
+  }
+  return status;
 }
 
 export async function fetchComplianceApproval(

@@ -401,7 +401,7 @@ function createServer(port: number, nomadUrl?: string): http.Server {
     if (req.method === "POST" && req.url === "/execution/screen") {
       req.resume();
       res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ screened: true }));
+      res.end(JSON.stringify({ status: "passed" }));
       return;
     }
 
