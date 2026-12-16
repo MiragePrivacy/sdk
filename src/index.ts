@@ -58,6 +58,7 @@ export type {
   TransferRow,
   TransferSecrets,
   TransferStep,
+  ScreeningProgress,
   PreparedTransfer,
   PendingDeployment,
   DeploymentHooks,
