@@ -28,7 +28,7 @@ A funded escrow keeps the refund rules of its deployed contract. For a historica
 
 ## Prepare a USDC payment on Ethereum
 
-Call this function with the wallet's EIP-1193 provider, the recipient address, and the amount in USDC. Each recipient must differ from the funding wallet, including in batches. Preparing the payment requests a signed quote before the wallet authorizes any spending.
+Use `previewTransfer` to estimate fees while the sender edits the payment. When the sender is ready to request a signed quote, call the function below with the wallet’s EIP-1193 provider, the recipient address, and the USDC amount. The SDK rejects a zero or invalid recipient address, the funding wallet as a recipient, and identical asset, recipient and amount rows within a batch.
 
 ```ts
 import { getTokenMetadata, networks, prepareTransfer } from "@mirageprivacy/sdk";
