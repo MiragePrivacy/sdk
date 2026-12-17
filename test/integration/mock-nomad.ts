@@ -39,13 +39,13 @@ const nodeAccount = privateKeyToAccount(NODE_PRIVATE_KEY);
 
 interface AuthorizationTransfer {
   asset: string;
-  recipient: string;
   amount: string;
 }
 
 interface SignalEnvelope {
   escrowContract: string;
   blindingScalar: string;
+  recipients: string[];
   sealedPricingAuthorization: string;
   executionApproval: { quoteCommitment: string };
   selectorMapping: Record<string, string> | null;
@@ -55,7 +55,7 @@ function getRpcUrl(): string {
   return process.env.RPC_URL || "http://127.0.0.1:8545";
 }
 
-async function executeTransfer(rows: AuthorizationTransfer[]): Promise<void> {
+async function executeTransfer(rows: AuthorizationTransfer[], recipients: string[]): Promise<void> {
   const rpcUrl = getRpcUrl();
   const publicClient = createPublicClient({
     chain: anvilChain,
@@ -69,8 +69,8 @@ async function executeTransfer(rows: AuthorizationTransfer[]): Promise<void> {
 
   // The node delivers one transaction per recipient, so a batch lands
   // incrementally rather than all at once.
-  for (const row of rows) {
-    const recipient = row.recipient as Address;
+  for (const [index, row] of rows.entries()) {
+    const recipient = recipients[index] as Address;
     const amount = BigInt(row.amount);
     const isNative = row.asset === zeroAddress;
 
@@ -156,6 +156,9 @@ function createServer(port: number): http.Server {
           if (authorization.quoteCommitment !== signal.executionApproval.quoteCommitment) {
             throw new Error("pricing and execution approval commitments differ");
           }
+          if (signal.recipients?.length !== authorization.rows.length) {
+            throw new Error("signal must name one recipient per signed row");
+          }
 
           console.log("[mock-nomad] Received signal:", {
             escrow: signal.escrowContract,
@@ -163,7 +166,7 @@ function createServer(port: number): http.Server {
           });
 
           // Execute the transfer
-          await executeTransfer(authorization.rows);
+          await executeTransfer(authorization.rows, signal.recipients);
 
           res.writeHead(200, { "Content-Type": "text/plain" });
           res.end('"ok"');

@@ -69,6 +69,7 @@ describe("Full transfer flow", () => {
     expect(stepNames).toContain("fees");
     expect(stepNames).toContain("approve");
     expect(stepNames).toContain("deploy");
+    expect(stepNames).toContain("screening");
     expect(stepNames).toContain("compliance");
     expect(stepNames).toContain("signal");
     expect(stepNames).toContain("transfer");
@@ -106,7 +107,7 @@ describe("Full transfer flow", () => {
 
       const recipients = [
         ACCOUNTS.recipient.address,
-        ACCOUNTS.sender.address,
+        "0x00000000000000000000000000000000000000b2",
       ] as `0x${string}`[];
 
       const { steps } = await collectSteps({

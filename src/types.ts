@@ -270,6 +270,17 @@ export interface DeploymentHooks {
   onBroadcast?(hash: Hash): void | Promise<void>;
 }
 
+/** Outcome of one address check, as reported by the API. Rejections are errors. */
+export type AddressScreeningStatus = "passed" | "skipped";
+
+export interface ScreeningProgress {
+  /** "screening" while checks run, "skipped" when the API does not screen this chain. */
+  status: "screening" | "skipped";
+  /** Addresses with a pass. Never counts skipped checks. */
+  completed: number;
+  total: number;
+}
+
 export type TransferStep =
   | { step: "fees"; fees: FeeEstimate }
   /** Emitted once per distinct ERC20 requiring an allowance. */
@@ -282,6 +293,8 @@ export type TransferStep =
       /** Retain to resume this transfer later; never log or share. */
       secrets: TransferSecrets;
     }
+  /** Emitted as unique participants pass screening, or once when no check is made. */
+  | ({ step: "screening" } & ScreeningProgress)
   | { step: "compliance"; approval: ExecutionApproval }
   | { step: "signal"; response: string }
   /** Emitted incrementally as each recipient's delivery lands on chain. */
