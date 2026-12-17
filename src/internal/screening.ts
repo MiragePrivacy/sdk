@@ -28,7 +28,7 @@ function isRetryable(error: unknown): boolean {
  * Screens each unique address in its own request, in random order, and yields
  * progress. The first request runs alone because it binds the quote to the
  * deployment. Stops starting requests after the first failure, or once the API
- * reports that checks are skipped or left to the approval request.
+ * reports that checks are skipped.
  */
 export async function* screenAddresses(params: {
   addresses: readonly Address[];

@@ -20,20 +20,20 @@ afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); });
 it("sends one address without its role", async () => {
   globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: "skipped" }) });
   const status = await fetchAddressScreening("https://api.test", {
-    txHash: H, chainId: 1, seed: H, escrowType: "batch", quoteCommitment: H, address: address(1),
+    txHash: H, chainId: 1, seed: H, escrowType: "batch", quoteCommitment: H, address: address(1), salt: H,
   });
   expect(status).toBe("skipped");
   const [url, init] = vi.mocked(fetch).mock.calls[0];
   expect(url).toBe("https://api.test/execution/screen");
   expect(JSON.parse(String(init?.body))).toEqual({
-    tx_hash: H, chain_id: 1, seed: H, escrow_type: "batch", quote_commitment: H, address: address(1),
+    tx_hash: H, chain_id: 1, seed: H, escrow_type: "batch", quote_commitment: H, address: address(1), salt: H,
   });
 });
 
 it("rejects an unrecognized screening status", async () => {
-  globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+  globalThis.fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ status: "deferred" }) });
   await expect(fetchAddressScreening("https://api.test", {
-    txHash: H, chainId: 1, seed: H, escrowType: "batch", quoteCommitment: H, address: address(1),
+    txHash: H, chainId: 1, seed: H, escrowType: "batch", quoteCommitment: H, address: address(1), salt: H,
   })).rejects.toBeInstanceOf(ApiError);
 });
 
@@ -113,10 +113,10 @@ describe("screenAddresses", () => {
     expect(screen).toHaveBeenCalledTimes(4);
   });
 
-  it.each(["skipped", "deferred"] as const)("reports %s checks once without counting them", async (status) => {
-    const screen = vi.fn(async () => status);
+  it("reports skipped checks once without counting them", async () => {
+    const screen = vi.fn(async () => "skipped" as const);
     expect(await drain({ addresses: [address(1), address(2)], screen, onAbortCheck }))
-      .toEqual([{ status, completed: 0, total: 2 }]);
+      .toEqual([{ status: "skipped", completed: 0, total: 2 }]);
     expect(screen).toHaveBeenCalledTimes(1);
   });
 

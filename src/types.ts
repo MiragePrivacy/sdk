@@ -273,12 +273,12 @@ export interface DeploymentHooks {
 }
 
 /** Outcome of one address check, as reported by the API. Rejections are errors. */
-export type AddressScreeningStatus = "passed" | "skipped" | "deferred";
+export type AddressScreeningStatus = "passed" | "skipped";
 
 export interface ScreeningProgress {
-  /** "screening" while checks run, otherwise why the API made no check. */
-  status: "screening" | "skipped" | "deferred";
-  /** Addresses with a pass. Never counts skipped or deferred checks. */
+  /** "screening" while checks run, "skipped" when the API does not screen this chain. */
+  status: "screening" | "skipped";
+  /** Addresses with a pass. Never counts skipped checks. */
   completed: number;
   total: number;
 }

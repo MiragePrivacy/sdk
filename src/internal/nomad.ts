@@ -24,6 +24,8 @@ export interface SignalParams {
   escrowType: EscrowKind;
   escrowAddress: Address;
   blindingScalar: `0x${string}`;
+  /** Payees in signed row order. Only the enclave can read them. */
+  recipients: Address[];
   sealedPricingAuthorization: `0x${string}`;
   executionApproval: ExecutionApproval;
   selectorMapping?: Record<string, string>;
@@ -47,6 +49,7 @@ export async function submitSignal(params: SignalParams): Promise<string> {
     escrowType: params.escrowType,
     escrowContract: params.escrowAddress,
     blindingScalar: params.blindingScalar,
+    recipients: params.recipients,
     sealedPricingAuthorization: params.sealedPricingAuthorization,
     executionApproval: params.executionApproval,
     ...(params.selectorMapping ? { selectorMapping: params.selectorMapping } : {}),
