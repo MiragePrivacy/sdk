@@ -387,7 +387,9 @@ export interface FetchNetworkKeyOptions {
  * indexed; nodes are not addressed directly, so there is no per-node URL.
  */
 export function nomadProxyUrl(apiServer: string, chainId: number): string {
-  return `${apiServer.replace(/\/+$/, "")}/nomad/${chainId}`;
+  let end = apiServer.length;
+  while (end > 0 && apiServer[end - 1] === "/") end--;
+  return `${apiServer.slice(0, end)}/nomad/${chainId}`;
 }
 
 export async function fetchNetworkKey(
