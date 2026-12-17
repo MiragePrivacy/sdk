@@ -190,10 +190,11 @@ function createServer(port: number, nomadUrl?: string): http.Server {
               instance_domain: string;
               request_id: string;
             };
+            participants?: string[];
             signals: Array<{
               asset: string;
               execution_mode: "private" | "native";
-              items: Array<{ client_row_id: string; recipient: string; amount: string }>;
+              items: Array<{ client_row_id: string; amount: string }>;
             }>;
           };
           const rows = request.signals.flatMap((signal, signalIndex) =>
@@ -202,7 +203,6 @@ function createServer(port: number, nomadUrl?: string): http.Server {
               clientRowId: item.client_row_id,
               executionMode: signal.execution_mode,
               asset: signal.asset,
-              recipient: item.recipient,
               amount: item.amount,
               valueWeight: item.amount,
               rowIndex: itemIndex,
@@ -216,6 +216,10 @@ function createServer(port: number, nomadUrl?: string): http.Server {
           }
           if (!preview && (request.blinded_signers?.length ?? 0) !== rows.length) {
             throw new Error("pricing requires one blinded signer per row");
+          }
+          const participants = request.participants?.length ?? 0;
+          if (!preview && (participants < 2 || participants > rows.length + 1)) {
+            throw new Error("pricing requires every participant commitment");
           }
           if (!preview && !request.intent) {
             throw new Error("deployable escrow requires a ZK intent");

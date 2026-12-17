@@ -107,7 +107,7 @@ describe("Full transfer flow", () => {
 
       const recipients = [
         ACCOUNTS.recipient.address,
-        ACCOUNTS.sender.address,
+        "0x00000000000000000000000000000000000000b2",
       ] as `0x${string}`[];
 
       const { steps } = await collectSteps({

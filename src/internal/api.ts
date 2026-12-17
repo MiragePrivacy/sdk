@@ -125,7 +125,7 @@ export interface ZkIntentRequest {
 export interface PricingSignalRequest {
   asset: string;
   execution_mode: ExecutionMode;
-  items: Array<{ client_row_id: string; recipient?: string; amount: string }>;
+  items: Array<{ client_row_id: string; amount: string }>;
 }
 
 export interface PricingQuote {
@@ -255,6 +255,8 @@ export async function fetchPricingQuote(
     blindedSigners: Address[];
     /** Required for ERC-20 escrows and rejected for every other kind. */
     intent?: ZkIntentRequest;
+    /** Ascending commitments to the sender and every unique recipient. */
+    participants: `0x${string}`[];
     signals: PricingSignalRequest[];
   },
 ): Promise<PricingQuote> {
@@ -265,6 +267,7 @@ export async function fetchPricingQuote(
     ...fundingFields(params.fundingMode),
     blinded_signers: params.blindedSigners,
     ...(params.intent ? { intent: params.intent } : {}),
+    participants: params.participants,
     signals: params.signals,
   });
   // A signed request must never yield preview fields. Reject rather than
@@ -355,7 +358,7 @@ interface DeploymentReference {
  */
 export async function fetchAddressScreening(
   apiServer: string,
-  params: DeploymentReference & { address: Address },
+  params: DeploymentReference & { address: Address; salt: `0x${string}` },
 ): Promise<AddressScreeningStatus> {
   const { status } = await request<{ status: AddressScreeningStatus }>(`${apiServer}/execution/screen`, {
     method: "POST",
@@ -368,20 +371,19 @@ export async function fetchAddressScreening(
       ...fundingFields(params.fundingMode),
       quote_commitment: params.quoteCommitment,
       address: params.address,
+      salt: params.salt,
     }),
   });
-  if (status !== "passed" && status !== "skipped" && status !== "deferred") {
+  if (status !== "passed" && status !== "skipped") {
     throw new ApiError(502, "Unrecognized address screening status");
   }
   return status;
 }
 
+/** Request approval once every quoted participant has been screened. */
 export async function fetchComplianceApproval(
   apiServer: string,
-  params: DeploymentReference & {
-    /** Every quoted recipient, in any order. */
-    recipients: readonly Address[];
-  },
+  params: DeploymentReference,
 ): Promise<ComplianceApproval> {
   const body: Record<string, unknown> = {
     tx_hash: params.txHash,
@@ -390,7 +392,6 @@ export async function fetchComplianceApproval(
     escrow_type: params.escrowType,
     ...fundingFields(params.fundingMode),
     quote_commitment: params.quoteCommitment,
-    recipients: params.recipients,
   };
 
   return request<ComplianceApproval>(`${apiServer}/execution/approve`, {

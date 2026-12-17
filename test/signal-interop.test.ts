@@ -26,6 +26,7 @@ it("encrypts a decryptable signal with a default-only CommonJS namespace", async
     approvedAt: 1700000000,
     signature: `0x${"44".repeat(64)}` as `0x${string}`,
   };
+  const recipients = ["0x0000000000000000000000000000000000000003"] as `0x${string}`[];
   const blindingScalar = `0x${"55".repeat(32)}` as `0x${string}`;
   const sealedPricingAuthorization = `0x${"66".repeat(32)}` as `0x${string}`;
   await expect(submitSignal({
@@ -33,6 +34,7 @@ it("encrypts a decryptable signal with a default-only CommonJS namespace", async
     escrowType: "native",
     escrowAddress,
     blindingScalar,
+    recipients,
     sealedPricingAuthorization,
     executionApproval,
     apiServer: "https://api.test",
@@ -45,6 +47,6 @@ it("encrypts a decryptable signal with a default-only CommonJS namespace", async
   const plaintext = decrypt(key.toHex(), Buffer.from(ciphertext.slice(2), "hex"));
   expect(JSON.parse(plaintext.toString())).toEqual({
     escrowType: "native", escrowContract: escrowAddress,
-    blindingScalar, sealedPricingAuthorization, executionApproval,
+    blindingScalar, recipients, sealedPricingAuthorization, executionApproval,
   });
 });
