@@ -96,7 +96,7 @@ The latter includes the blinding scalar, quote commitment, and opaque sealed
 pricing authorization. Persist it immediately: a reload must submit the same
 authorization that produced the deployed constructor.
 
-For native Circle USDC on Ethereum or Sepolia, pass `fundingMode: "erc3009"` to `previewTransfer` and `prepareTransfer`. Display the selected `.fundingMode` from the preview or prepared fees. The SDK requests a new allowance quote if the server does not support signed receipt funding. Other ERC-20s continue to use ordinary allowances.
+For native Circle USDC on Ethereum or Sepolia, pass `fundingMode: "erc3009"` to `previewTransfer` and `prepareTransfer`. Display the selected `.fundingMode` from the preview or prepared fees. When an API supports version 2 pricing authorizations but lacks receipt funding, the SDK requests a new allowance quote. Other ERC-20s continue to use ordinary allowances.
 
 Enable receipt funding only when every API replica supports that deployment type on both `/execution/screen` and `/execution/approve`. For a receipt-funded escrow, both requests carry `funding_mode: "erc3009"`. Allowance-funded requests omit the field.
 

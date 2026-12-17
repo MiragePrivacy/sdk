@@ -143,7 +143,7 @@ describe.skipIf(isTestnet)("USDC receipt funding on a local EVM", () => {
       const transactions = [{ tokenAddress: usdc, recipientAddress: recipient, amount: 1_000_000n }];
       if (mixed) {
         transactions.push(
-          { tokenAddress: usdc, recipientAddress: payer, amount: 2_000_000n },
+          { tokenAddress: usdc, recipientAddress: ACCOUNTS.deployer.address, amount: 2_000_000n },
           { tokenAddress: otherToken, recipientAddress: recipient, amount: 500_000n },
         );
       }
