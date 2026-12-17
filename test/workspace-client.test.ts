@@ -129,6 +129,13 @@ describe("workspace client",()=>{
     expect((await f.client.records(wid, undefined, "proposal_cancellation")).records).toEqual([row]);
     ring.close();
   });
+  it("accepts a missing record only on an optional read", async () => {
+    const f = setup(), id = `0x${"77".repeat(32)}` as Hex;
+    f.setRecord(null);
+    await expect(f.client.record(wid, id, true)).resolves.toBeNull();
+    expect(f.requests.at(-1)?.url).toContain("?optional=true");
+    await expect(f.client.record(wid, id)).rejects.toThrow("Invalid workspace record");
+  });
   it("verifies record context and sync ordering before returning data",async()=>{
     const f=setup();const encrypted=await sealRecord({workspaceId:wid,recordId:`0x${"77".repeat(32)}`,type:"execution_event",revision:1,keyEpoch:1,authorPolicyVersion:1,authorKeyId:f.keys.memberKeyId}, {status:"success"},new Uint8Array(32).fill(43),f.keys.signingSeed);
     const row={record:encrypted,changeSequence:1,createdAt:"2026-09-10",updatedAt:"2026-09-10"};

@@ -130,6 +130,10 @@ describe("nomadProxyUrl", () => {
     );
   });
 
+  it("preserves the configured proxy path and strips all trailing separators", () => {
+    expect(nomadProxyUrl("https://api.test/proxy/v2///", 1)).toBe("https://api.test/proxy/v2/nomad/1");
+  });
+
   it("does not double up the separator on a trailing slash", () => {
     expect(nomadProxyUrl("http://api.test/", 31337)).toBe("http://api.test/nomad/31337");
   });
