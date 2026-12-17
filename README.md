@@ -70,7 +70,7 @@ const prepared = await prepareTransfer({
   network: networks.ethereum,
 });
 
-// Approve button. The generator yields immediately after each token approval.
+// The generator yields each completed signature or mined allowance approval.
 const approvals = prepared.approve(walletClient);
 let checkpoint;
 while (true) {
@@ -79,7 +79,7 @@ while (true) {
     checkpoint = next.value;
     break;
   }
-  console.log(next.value.hash);
+  if (next.value.step === "approve") console.log(next.value.hash);
 }
 
 // Deploy button. Persist `deployed.secrets` immediately.
@@ -95,6 +95,12 @@ for await (const event of prepared.complete(walletClient, deployed.secrets)) {
 The latter includes the blinding scalar, quote commitment, and opaque sealed
 pricing authorization. Persist it immediately: a reload must submit the same
 authorization that produced the deployed constructor.
+
+For native Circle USDC on Ethereum or Sepolia, pass `fundingMode: "erc3009"` to `previewTransfer` and `prepareTransfer`. Display the selected `.fundingMode` from the preview or prepared fees. When an API supports version 2 pricing authorizations but lacks receipt funding, the SDK requests a new allowance quote. Other ERC-20s continue to use ordinary allowances.
+
+Enable receipt funding only when every API replica supports that deployment type on both `/execution/screen` and `/execution/approve`. For a receipt-funded escrow, both requests carry `funding_mode: "erc3009"`. Allowance-funded requests omit the field.
+
+In receipt mode, `approve()` first asks the wallet to sign Circle's `ReceiveWithAuthorization` for the exact USDC deposit and predicted escrow. It yields an `authorize` event, which has no transaction hash. Each remaining ERC-20 requires one allowance. The deployment consumes the USDC signature and funds the escrow atomically. The signature stays inside the prepared transfer until submission, so the application must retain that instance through deployment. After a rejected or unsupported signature, the application can offer a fresh review using `fundingMode: "allowance"`. The SDK does not submit an allowance in response to a signing failure.
 
 To recover a deployment across a reload or a lost wallet response, pass a third
 argument to `prepared.deploy` with `onPrepared(pending)` and `onBroadcast(hash)`.
@@ -137,7 +143,7 @@ now requires an API server with the proxy configured.
 `prepareTransfer` returns a `PreparedTransfer` with the API quote in `.fees` and an async `.execute()` pipeline:
 
 1. **fees** - Public API service fee and exact funding requirements
-2. **approve** - One exact approval per ERC-20 funding asset
+2. **authorize / approve** - An optional USDC typed signature, followed by one on-chain approval per remaining ERC-20 funding asset
 3. **deploy** - Exact API-quoted escrow deployment
 4. **screening** - `status: "screening"` with progress as each unique participant passes (`completed` of `total`). `status: "skipped"` means the API does not screen this chain and does not count toward `completed`
 5. **compliance** - Execution approval bound to the deployment and quote
@@ -331,9 +337,10 @@ authorizations. Release those first. Coordinate frontend #358 so fee display use
 transfer preparation. API #103 / SDK #15 change escrow constructors and need a
 separate rebase; retain the quote-bound screening coverage through that change.
 
-These requests reduce explicit role disclosure to screening. The existing signed
-pricing API still receives the full plan, and timing/IP metadata can correlate
-independent requests.
+Signed pricing includes the sender, assets, amounts and salted participant commitments.
+The API can group addresses screened under one quote. The signed rows omit
+recipient addresses, although amounts, timing or a single recipient can reveal
+the relationship.
 
 
 ### Early-access whitelist removal
