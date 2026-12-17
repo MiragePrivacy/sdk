@@ -31,6 +31,22 @@ describe("transfer history",()=>{
     for(const totalFeeUsd of [NaN,Infinity,-1])expect(()=>state({totalFeeUsd})).toThrow("USD snapshot");
     expect(()=>parseTransferHistory({...body,totalFeeUsd:"0.12345670"} as unknown as Json)).toThrow("Noncanonical");
   });
+  it.each(["pending", "failed"] as const)("reconciles %s deployment fees with the final observation in either order", status => {
+    const deployment = state({status, submitTxHashes: [], totalFeeUsd: 2, networkFeeUsd: 1});
+    const outcomes = [
+      state({totalFeeUsd: 3, networkFeeUsd: 0}),
+      state({status: "cancelled", submitTxHashes: [], cancelTxHash: hash("f"), totalFeeUsd: 3, networkFeeUsd: 0}),
+    ];
+    for (const outcome of outcomes) {
+      expect(mergeTransferHistory(deployment, outcome)).toEqual(outcome);
+      expect(mergeTransferHistory(outcome, deployment)).toEqual(outcome);
+      expect(() => mergeTransferHistory(outcome, {...outcome, networkFeeUsd: "5"})).toThrow("networkFeeUsd");
+      for (const field of ["tokenTotalUsd", "transfersTotalUsd"] as const) {
+        expect(() => mergeTransferHistory({...deployment, [field]: "2"}, {...outcome, [field]: "3"})).toThrow(field);
+      }
+    }
+    expect(() => mergeTransferHistory(deployment, {...deployment, totalFeeUsd: "5"})).toThrow("totalFeeUsd");
+  });
   it("syncs from the mined deployment onward and never copies resumable secrets",()=>{
     const record={...local(),blindingScalar:"secret",sealedPricingAuthorization:"secret",approval:{signature:"secret"},selectorMapping:{secret:"secret"},seed:"secret",transfers:[{recipient:address("c"),amount:"1.5000",blindingScalar:"secret"}]};
     const safe=transferHistory(record)!;
@@ -88,6 +104,25 @@ describe("signed history log",()=>{
     expect(history.state.status).toBe("success");
     expect(parseSignedHistory(JSON.parse(JSON.stringify(history)))).toEqual(history);
     expect(()=>verify(history)).not.toThrow();
+  });
+  it("replaces provisional fees with a signed final observation and permits later fee enrichment", () => {
+    const estimate = state({status: "pending", submitTxHashes: [], totalFeeUsd: 2, networkFeeUsd: 1});
+    const pending = advanceHistory(undefined, estimate, context, author(alice), at(0))!;
+    const settled = state({totalFeeUsd: 3});
+    const completed = advanceHistory(pending, settled, context, author(bob), at(1))!;
+
+    expect(completed.state).toEqual(settled);
+    expect(completed.state).not.toHaveProperty("networkFeeUsd");
+    expect(() => verify(completed)).not.toThrow();
+    expect(mergeSignedHistory(pending, completed)).toBe(completed);
+    expect(advanceHistory(completed, estimate, context, author(alice), at(2))).toBeNull();
+
+    const actual = state({totalFeeUsd: 3, networkFeeUsd: 0});
+    const enriched = advanceHistory(completed, actual, context, author(alice), at(3))!;
+    expect(() => verify(enriched, alice)).not.toThrow();
+    expect(mergeSignedHistory(completed, enriched)).toBe(enriched);
+    expect(advanceHistory(enriched, actual, context, author(bob), at(4))).toBeNull();
+    expect(() => advanceHistory(enriched, state({networkFeeUsd: 2}), context, author(bob), at(5))).toThrow("networkFeeUsd");
   });
   it("logs metadata-only changes and skips unchanged uploads",()=>{
     const history=lifecycle();

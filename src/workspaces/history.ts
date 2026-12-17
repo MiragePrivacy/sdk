@@ -118,7 +118,16 @@ export function mergeTransferHistory(a:TransferHistory,b:TransferHistory):Transf
     if(a[field]&&b[field]&&a[field]!==b[field])throw new HistoryConflictError(`Transfer history conflicts on ${field}`);
     if(!merged[field]&&b[field])merged[field]=b[field];
   }
+  const reachesTerminalStatus = a.status !== b.status && terminal(status);
   for(const field of usdFields){
+    // Older clients recorded fee estimates at deployment. A terminal
+    // observation can replace the estimate or leave the final fee unknown.
+    if (reachesTerminalStatus && (field === "totalFeeUsd" || field === "networkFeeUsd")) {
+      const value = (a.status === status ? a : b)[field];
+      if (value === undefined) delete merged[field];
+      else merged[field] = value;
+      continue;
+    }
     if(a[field]!==undefined&&b[field]!==undefined&&a[field]!==b[field])throw new HistoryConflictError(`Transfer history conflicts on ${field}`);
     if(merged[field]===undefined&&b[field]!==undefined)merged[field]=b[field];
   }
