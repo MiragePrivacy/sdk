@@ -1,6 +1,7 @@
 import type { Address } from "viem";
 import { ApiError, MirageError } from "../errors.js";
 import type {
+  AddressScreeningStatus,
   BatchCapacity,
   EscrowKind,
   ExecutionApproval,
@@ -103,7 +104,7 @@ export interface ZkIntentRequest {
 export interface PricingSignalRequest {
   asset: string;
   execution_mode: ExecutionMode;
-  items: Array<{ client_row_id: string; recipient?: string; amount: string }>;
+  items: Array<{ client_row_id: string; amount: string }>;
 }
 
 export interface PricingQuote {
@@ -224,6 +225,8 @@ export async function fetchPricingQuote(
     blindedSigners: Address[];
     /** Required for ERC-20 escrows and rejected for every other kind. */
     intent?: ZkIntentRequest;
+    /** Ascending commitments to the sender and every unique recipient. */
+    participants: `0x${string}`[];
     signals: PricingSignalRequest[];
   },
 ): Promise<PricingQuote> {
@@ -233,6 +236,7 @@ export async function fetchPricingQuote(
     escrow_type: params.escrowType,
     blinded_signers: params.blindedSigners,
     ...(params.intent ? { intent: params.intent } : {}),
+    participants: params.participants,
     signals: params.signals,
   });
   // A signed request must never yield preview fields. Reject rather than
@@ -294,17 +298,45 @@ export function fetchTransferPreflight(apiServer: string, params: {
   });
 }
 
+interface DeploymentReference {
+  txHash: string;
+  chainId: number;
+  seed: string;
+  escrowType: EscrowKind;
+  quoteCommitment: `0x${string}`;
+}
+
+/**
+ * Screen one quoted participant of a deployed escrow. The API bills only after
+ * verifying the deployment, and repeated requests reuse its stored decision.
+ */
+export async function fetchAddressScreening(
+  apiServer: string,
+  params: DeploymentReference & { address: Address; salt: `0x${string}` },
+): Promise<AddressScreeningStatus> {
+  const { status } = await request<{ status: AddressScreeningStatus }>(`${apiServer}/execution/screen`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      tx_hash: params.txHash,
+      chain_id: params.chainId,
+      seed: params.seed,
+      escrow_type: params.escrowType,
+      quote_commitment: params.quoteCommitment,
+      address: params.address,
+      salt: params.salt,
+    }),
+  });
+  if (status !== "passed" && status !== "skipped") {
+    throw new ApiError(502, "Unrecognized address screening status");
+  }
+  return status;
+}
+
+/** Request approval once every quoted participant has been screened. */
 export async function fetchComplianceApproval(
   apiServer: string,
-  params: {
-    txHash: string;
-    chainId: number;
-    seed: string;
-    escrowType: EscrowKind;
-    quoteCommitment: `0x${string}`;
-    /** Every quoted recipient; the API screens them with the deployer. */
-    recipients: readonly Address[];
-  },
+  params: DeploymentReference,
 ): Promise<ComplianceApproval> {
   const body: Record<string, unknown> = {
     tx_hash: params.txHash,
@@ -312,7 +344,6 @@ export async function fetchComplianceApproval(
     seed: params.seed,
     escrow_type: params.escrowType,
     quote_commitment: params.quoteCommitment,
-    recipients: params.recipients,
   };
 
   return request<ComplianceApproval>(`${apiServer}/execution/approve`, {
