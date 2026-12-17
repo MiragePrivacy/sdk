@@ -1,5 +1,6 @@
 import {
   isAddress,
+  zeroAddress,
   type Address,
   type Hash,
   type PublicClient,
@@ -58,7 +59,8 @@ import type { IntentOpening as ZkIntentOpening } from "./internal/zk.js";
 import { submitSignal } from "./internal/nomad.js";
 import { lookupAdmission } from "./internal/admission.js";
 import { deliverySteps } from "./internal/poll.js";
-import { screenAddresses, secureShuffle } from "./internal/screening.js";
+import { participantCommitments, participantSalt } from "./internal/participants.js";
+import { screenAddresses } from "./internal/screening.js";
 import { checkAbort } from "./internal/abort.js";
 import { assertAccountUnchanged, getAccount } from "./internal/account.js";
 import { isNativeToken } from "./token.js";
@@ -108,6 +110,46 @@ function isUserRejection(error: unknown): boolean {
 
 const DEFAULT_POLL_TIMEOUT = 120_000;
 
+function assertDistinctRows(rows: TransferRow[]): void {
+  const intents = new Set<string>();
+  for (const row of rows) {
+    const key = `${row.tokenAddress.toLowerCase()}:${row.recipientAddress.toLowerCase()}:${row.amount}`;
+    if (intents.has(key)) {
+      throw new MirageError("INVALID_PARAMS", "Identical transfer rows are not supported");
+    }
+    intents.add(key);
+  }
+}
+
+/** Recipients are absent from pricing requests. Validate them before funding. */
+function assertRecipients(sender: Address, rows: TransferRow[]): void {
+  assertDistinctRows(rows);
+  for (const { recipientAddress } of rows) {
+    // Hashing accepts any string, so a malformed address would still commit.
+    if (!isAddress(recipientAddress)) {
+      throw new MirageError("INVALID_PARAMS", `Invalid recipient address: ${recipientAddress}`);
+    }
+    if (recipientAddress.toLowerCase() === sender.toLowerCase()) {
+      throw new MirageError("SELF_TRANSFER", "The sending wallet cannot be a recipient");
+    }
+    if (recipientAddress === zeroAddress) {
+      throw new MirageError("INVALID_PARAMS", "The zero address cannot be a recipient");
+    }
+  }
+}
+
+/** Rows in the asset-grouped order that the API signs. */
+function signedRows(rows: TransferRow[]): TransferRow[] {
+  return buildPricingSignals(rows).flatMap((signal) =>
+    signal.items.map((item) => rows[Number(item.client_row_id.slice(4))]),
+  );
+}
+
+/** The sender and recipients, possibly repeated. */
+function participantsOf(sender: Address, rows: TransferRow[]): Address[] {
+  return [sender, ...rows.map((row) => row.recipientAddress)];
+}
+
 function resolveRows(params: {
   transfers?: TransferRow[];
   tokenAddress?: Address;
@@ -133,14 +175,7 @@ function resolveRows(params: {
       "Provide either transfers[] or tokenAddress + recipientAddress + amount",
     );
   }
-  const intents = new Set<string>();
-  for (const row of rows) {
-    const key = `${row.tokenAddress.toLowerCase()}:${row.recipientAddress.toLowerCase()}:${row.amount}`;
-    if (intents.has(key)) {
-      throw new MirageError("INVALID_PARAMS", "Identical transfer rows are not supported");
-    }
-    intents.add(key);
-  }
+  assertDistinctRows(rows);
   return rows;
 }
 
@@ -216,10 +251,7 @@ async function buildZkIntent(params: {
       blockTag: "pending",
     })) + nonceOffset,
   );
-  const orderedRows = signals.flatMap((signal) =>
-    signal.items.map((item) => params.rows[Number(item.client_row_id.slice(4))]),
-  );
-  const openings = orderedRows.map((row, rowIndex) => ({
+  const openings = signedRows(params.rows).map((row, rowIndex) => ({
     instanceDomain,
     chainId: params.network.chainId,
     escrow,
@@ -261,7 +293,6 @@ function buildPricingSignals(rows: TransferRow[]): PricingSignalRequest[] {
     }
     signal.items.push({
       client_row_id: `row-${rowIndex}`,
-      recipient: row.recipientAddress,
       amount: row.amount.toString(),
     });
   });
@@ -382,6 +413,7 @@ async function buildContext(params: TransferParams): Promise<TransferContext> {
   const rows = resolveRows(params);
   const escrowType = params.resume?.escrowType ?? selectEscrowType(rows);
   const sender = resolveSender(params);
+  if (!params.resume) assertRecipients(sender, rows);
   const networkKey = await fetchNetworkKey(
     params.network.apiServer,
     params.network.chainId,
@@ -435,6 +467,7 @@ async function buildContext(params: TransferParams): Promise<TransferContext> {
       escrowType,
       blindedSigners: blinded.blindedSigners,
       intent: intent?.request,
+      participants: participantCommitments(blinded.blindingScalar, participantsOf(sender, rows)),
       signals: buildPricingSignals(rows),
     }),
     fetchCamouflage(params.network.apiServer, escrowType),
@@ -804,6 +837,10 @@ export async function prepareTransfer(
       escrowType: context.escrowType,
       blindedSigners: context.blindedSigners,
       intent: intent.request,
+      participants: participantCommitments(
+        context.blindingScalar,
+        participantsOf(context.sender, context.rows),
+      ),
       signals: buildPricingSignals(context.rows),
     });
     if (refreshedQuote.deployment.escrowType !== context.escrowType) {
@@ -859,6 +896,7 @@ export async function prepareTransfer(
         "Token layout changed; prepare a new transfer to change tokens or row count",
       );
     }
+    assertRecipients(context.sender, transfers);
     const previousRows = context.rows;
     context.rows = transfers;
     try {
@@ -930,10 +968,11 @@ async function* completeTransfer(
       escrowType: resume.escrowType,
       quoteCommitment: resume.quoteCommitment,
     };
-    const recipients = context.rows.map(row => row.recipientAddress);
     for await (const progress of screenAddresses({
-      addresses: [context.sender, ...recipients],
-      screen: address => fetchAddressScreening(network.apiServer, { ...deployment, address }),
+      addresses: participantsOf(context.sender, context.rows),
+      screen: address => fetchAddressScreening(network.apiServer, {
+        ...deployment, address, salt: participantSalt(resume.blindingScalar, address),
+      }),
       onAbortCheck: () => {
         checkAbort(params.abortSignal, { escrowAddress: escrow });
         assertAccountUnchanged(walletClient, account, escrow);
@@ -942,10 +981,7 @@ async function* completeTransfer(
       yield { step: "screening", ...progress };
     }
     checkAbort(params.abortSignal, { escrowAddress: escrow });
-    const executionApproval = await fetchComplianceApproval(network.apiServer, {
-      ...deployment,
-      recipients: secureShuffle(recipients),
-    });
+    const executionApproval = await fetchComplianceApproval(network.apiServer, deployment);
     if (
       executionApproval.chainId !== network.chainId ||
       executionApproval.escrowContract.toLowerCase() !== escrow.toLowerCase() ||
@@ -976,6 +1012,7 @@ async function* completeTransfer(
       escrowType: resume.escrowType,
       escrowAddress: escrow,
       blindingScalar: resume.blindingScalar,
+      recipients: signedRows(context.rows).map(row => row.recipientAddress),
       sealedPricingAuthorization: resume.sealedPricingAuthorization,
       executionApproval,
       selectorMapping: resume.selectorMapping,
