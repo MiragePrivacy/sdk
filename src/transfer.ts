@@ -116,7 +116,7 @@ function assertDistinctRows(rows: TransferRow[]): void {
   }
 }
 
-/** The API never sees recipients, so nothing before funding would catch these. */
+/** Recipients are absent from pricing requests. Validate them before funding. */
 function assertRecipients(sender: Address, rows: TransferRow[]): void {
   assertDistinctRows(rows);
   for (const { recipientAddress } of rows) {
@@ -524,17 +524,17 @@ export interface PreviewParams {
   amount?: bigint;
   transfers?: TransferRow[];
   network: NetworkConfig;
-  /** Enables approval gas simulation. Omit to return fees without wallet gas. */
+  /** Enables ERC-20 approval gas estimation using a stand-in sender. */
   publicClient?: PublicClient;
   abortSignal?: AbortSignal;
 }
 
 /**
- * Quote fees before a wallet is connected. Requires no sender, wallet, or
- * attestation fetch, and the API returns nothing deployable. Supply a
- * `publicClient` to include wallet gas, simulated against a stand-in sender.
- * Call `prepareTransfer` once the wallet connects for the real sender-bound
- * quote; the two agree on fees for identical rows.
+ * Estimate fees before a wallet connects. The API returns an unsigned preview.
+ * Supply a `publicClient` to estimate approval gas using a stand-in sender.
+ * Once the wallet connects, call `prepareTransfer` for a sender-bound quote.
+ * Gas and asset prices can change between requests, so even identical rows
+ * can receive different fees. Review the signed quote before wallet approval.
  */
 export async function previewTransfer(
   params: PreviewParams,

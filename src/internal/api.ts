@@ -124,8 +124,8 @@ export interface PricingQuote {
 }
 
 /**
- * Unsigned quote returned when no sender is supplied. Carries the same fees and
- * funding as a signed quote but omits every deployable field.
+ * Unsigned fee and funding estimates for a request without a sender. The API
+ * recalculates these amounts when signing a quote for the sender.
  */
 export interface PricingPreviewQuote {
   chainId: number;
