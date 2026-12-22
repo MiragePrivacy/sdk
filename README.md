@@ -28,10 +28,10 @@ A funded escrow keeps the refund rules of its deployed contract. For a historica
 
 ## Prepare a USDC payment on Ethereum
 
-Use `previewTransfer` to estimate fees while the sender edits the payment. When the sender is ready to request a signed quote, call the function below with the wallet’s EIP-1193 provider, the recipient address, and the USDC amount. The SDK rejects a zero or invalid recipient address, the funding wallet as a recipient, and identical asset, recipient and amount rows within a batch.
+Use `previewTransfer` to estimate fees while the sender edits the payment. When the sender is ready to request a signed quote, call the function below with the wallet’s EIP-1193 provider, the recipient address, and a decimal USDC amount such as `"12.50"`. Ethereum USDC amounts must be exact multiples of `0.000001` USDC. The SDK rejects a zero or invalid recipient address, the funding wallet as a recipient, and identical asset, recipient and amount rows within a batch.
 
 ```ts
-import { getTokenMetadata, networks, prepareTransfer } from "@mirageprivacy/sdk";
+import { networks, prepareTransfer } from "@mirageprivacy/sdk";
 import {
   createPublicClient, createWalletClient, custom, formatUnits, http, isAddressEqual, parseUnits,
   type Address, type EIP1193Provider,
@@ -39,6 +39,7 @@ import {
 import { mainnet } from "viem/chains";
 
 const USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
+const USDC_DECIMALS = 6;
 const publicClient = createPublicClient({ chain: mainnet, transport: http() });
 
 export async function quoteUsdcPayment(
@@ -46,6 +47,13 @@ export async function quoteUsdcPayment(
   recipient: Address,
   amountInUsdc: string,
 ) {
+  const fraction = amountInUsdc.split(".")[1] ?? "";
+  if (/[1-9]/.test(fraction.slice(USDC_DECIMALS))) {
+    throw new Error("Enter an amount in whole multiples of 0.000001 USDC.");
+  }
+  const amount = parseUnits(amountInUsdc, USDC_DECIMALS);
+  if (amount <= 0n) throw new Error("Enter a positive USDC amount.");
+
   const [account] = await provider.request({ method: "eth_requestAccounts" });
   if (!account) throw new Error("Connect a wallet to prepare a payment.");
 
@@ -58,17 +66,16 @@ export async function quoteUsdcPayment(
     throw new Error("Switch the wallet to Ethereum mainnet.");
   }
 
-  const token = await getTokenMetadata(USDC, publicClient);
   const prepared = await prepareTransfer({
     tokenAddress: USDC,
     recipientAddress: recipient,
-    amount: parseUnits(amountInUsdc, token.decimals),
+    amount,
     walletClient,
     publicClient,
     network: networks.ethereum,
   });
 
-  return { prepared, serviceFeeInUsdc: formatUnits(prepared.fees.serviceFee.amount, token.decimals) };
+  return { prepared, serviceFeeInUsdc: formatUnits(prepared.fees.serviceFee.amount, USDC_DECIMALS) };
 }
 ```
 
