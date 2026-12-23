@@ -187,7 +187,7 @@ const prepared = await prepareTransfer({
 controller.abort();
 ```
 
-If aborted before any transactions are sent, `TransferAbortedError` is thrown with no `escrowAddress`. If aborted after escrow deployment, the error includes `escrowAddress` for manual recovery.
+Aborting stops local execution and monitoring. A submitted transaction continues onchain. On the revision pinned above, aborting an admission request can surface as a fetch error, and aborting delivery polling can yield a `TransferAbortedError` without an escrow address. After funding, use `escrowAddress` from the `TransferSecrets` saved at deployment to resume or check withdrawal eligibility. If the wallet response was interrupted before you saved the deploy event, use the [deployment recovery steps](#staged-execution).
 
 Withdrawing the remaining funds requires an onchain transaction from the account that deployed the escrow. The SDK records this account in `deployed.secrets.senderAddress`. When someone reopens the transfer, compare the connected wallet address with the saved address using viem's `isAddressEqual` before offering withdrawal.
 
@@ -293,7 +293,7 @@ For a stricter security-version floor, set `attestation.minimumIsvSvn` through
 
 ## Error handling
 
-All SDK errors extend `MirageError`, which has a machine-readable `code` property:
+SDK-defined errors extend `MirageError` and carry a machine-readable `code`. Calls to the wallet, RPC provider, and fetch can also throw their own errors.
 
 ```ts
 import {
@@ -308,7 +308,7 @@ try {
   for await (const event of prepared.execute()) { /* ... */ }
 } catch (e) {
   if (e instanceof TransferAbortedError) {
-    // e.escrowAddress - set if deploy completed before abort
+    // Use the saved deployment if e.escrowAddress is absent.
   } else if (e instanceof TransferTimeoutError) {
     // Transfer event not observed within pollTimeout (default 2 min)
   } else if (e instanceof MirageError && e.code === "ACCOUNT_CHANGED") {
@@ -319,6 +319,7 @@ try {
   } else if (e instanceof ContractError) {
     // e.txHash
   }
+  throw e;
 }
 ```
 
