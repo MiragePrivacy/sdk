@@ -1,5 +1,6 @@
 import type { Address } from "viem";
 import { ApiError, MissingBlindingScalarError } from "../errors.js";
+import { fundedRequestErrorHandler } from "./abort.js";
 import { nomadProxyUrl } from "./api.js";
 import type { EscrowKind, ExecutionApproval, NetworkKeyStatus } from "../types.js";
 import { lookupAdmission, verifyAdmissionReceipt } from "./admission.js";
@@ -71,12 +72,13 @@ export async function submitSignal(params: SignalParams): Promise<string> {
   // Reuse the exact ciphertext if a connection fails after durable admission.
   const body = JSON.stringify({ payload, executionApproval: params.executionApproval,
     seed: params.seed, escrowType: params.escrowType });
+  const onRequestError = fundedRequestErrorHandler(params);
   const request = () => fetch(`${nomadProxyUrl(params.apiServer, params.chainId)}/signal`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body,
     signal: params.abortSignal,
-  });
+  }).catch(onRequestError);
   let res: Response | undefined;
   for (let attempt = 0; attempt < 3; attempt++) {
     try {
@@ -97,7 +99,7 @@ export async function submitSignal(params: SignalParams): Promise<string> {
     throw new ApiError(res.status, `Signal submission failed: ${errorText}`);
   }
 
-  const response = await res.json() as { status: string; admissionReceipt: unknown };
+  const response = await res.json().catch(onRequestError) as { status: string; admissionReceipt: unknown };
   verifyAdmissionReceipt(response.admissionReceipt, {
     ...params, quoteCommitment: params.executionApproval.quoteCommitment, payload,
   });

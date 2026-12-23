@@ -44,8 +44,9 @@ export class TransferAbortedError extends MirageError {
     escrowAddress?: Address;
     withdrawHash?: Hash;
     withdrawError?: unknown;
+    cause?: unknown;
   }) {
-    super("TRANSFER_ABORTED", "Transfer was aborted");
+    super("TRANSFER_ABORTED", "Transfer was aborted", options);
     this.name = "TransferAbortedError";
     this.escrowAddress = options?.escrowAddress;
     this.withdrawHash = options?.withdrawHash;

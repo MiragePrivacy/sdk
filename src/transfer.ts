@@ -1003,6 +1003,7 @@ async function* completeTransfer(
     fromBlock,
     maxBlockRange: params.maxBlockRange,
     signal: params.abortSignal,
+    escrowAddress: escrow,
   })) {
     completed.push(delivered.transfer);
     yield {
