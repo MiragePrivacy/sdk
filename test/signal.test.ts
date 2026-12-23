@@ -109,6 +109,26 @@ describe("submitSignal", () => {
     expect(JSON.parse(String(init!.body))).toEqual({ payload: "0x010203", executionApproval, seed: baseParams.seed, escrowType: "batch" });
   });
 
+  it.each(["request", "body"])("reports the escrow on a cancelled submission %s without retrying", async phase => {
+    const controller = new AbortController();
+    const stop = async () => {
+      controller.abort();
+      throw controller.signal.reason;
+    };
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.signal).toBe(controller.signal);
+      if (phase === "request") return stop();
+      const response = Response.json({});
+      vi.spyOn(response, "json").mockImplementation(stop);
+      return response;
+    });
+    await expect(submitSignal({ ...baseParams, abortSignal: controller.signal })).rejects.toMatchObject({
+      code: "TRANSFER_ABORTED",
+      escrowAddress: ESCROW,
+    });
+    expect(globalThis.fetch).toHaveBeenCalledOnce();
+  });
+
   it("retries a lost admission response with the same ciphertext", async () => {
     vi.mocked(globalThis.fetch).mockRejectedValueOnce(new TypeError("connection lost"));
     await submitSignal(baseParams);

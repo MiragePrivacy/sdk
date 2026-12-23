@@ -2,6 +2,7 @@ import { ed25519 } from "@noble/curves/ed25519.js";
 import { encodeAbiParameters, hexToBytes, keccak256, stringToHex, type Address } from "viem";
 import { ApiError, MirageError } from "../errors.js";
 import type { AdmissionReceipt, NetworkKeyStatus } from "../types.js";
+import { fundedRequestErrorHandler } from "./abort.js";
 import { nomadProxyUrl } from "./api.js";
 
 export const ADMISSION_RECEIPT_TYPE = "AdmissionReceipt(uint8 version,uint64 chainId,address escrowContract,bytes32 quoteCommitment,bytes32 payloadHash,uint64 acceptedAt)";
@@ -44,13 +45,14 @@ export async function lookupAdmission(params: {
   apiServer: string; chainId: number; escrowAddress: Address;
   quoteCommitment: `0x${string}`; networkKey: NetworkKeyStatus; abortSignal?: AbortSignal;
 }): Promise<AdmissionReceipt | undefined> {
+  const onRequestError = fundedRequestErrorHandler(params);
   const res = await fetch(`${nomadProxyUrl(params.apiServer, params.chainId)}/admission/lookup`, {
     method: "POST", headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ escrowContract: params.escrowAddress, quoteCommitment: params.quoteCommitment }),
     signal: params.abortSignal,
-  });
+  }).catch(onRequestError);
   if (res.status === 404) return undefined;
   if (!res.ok) throw new ApiError(res.status, `Admission lookup failed: ${await res.text().catch(() => "unknown error")}`);
-  const response = await res.json() as { admissionReceipt?: unknown };
+  const response = await res.json().catch(onRequestError) as { admissionReceipt?: unknown };
   return verifyAdmissionReceipt(response.admissionReceipt, params);
 }

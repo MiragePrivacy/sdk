@@ -28,6 +28,7 @@ import type {
 import {
   MirageError,
   MissingBlindingScalarError,
+  TransferAbortedError,
 } from "./errors.js";
 import type {
   CamouflageResult,
@@ -760,7 +761,12 @@ export async function prepareTransfer(
         "Deploy the transfer before completing it",
       );
     }
-    yield* completeTransfer({ ...params, walletClient, resume }, context);
+    try {
+      yield* completeTransfer({ ...params, walletClient, resume }, context);
+    } catch (error) {
+      if (error instanceof TransferAbortedError) error.escrowAddress ??= resume.escrowAddress;
+      throw error;
+    }
   }
 
   async function* execute(

@@ -664,6 +664,86 @@ describe("prepareTransfer pricing flow", () => {
     expect(paths).toEqual(["/execution/screen", "/execution/approve"]);
   });
 
+  it("identifies the funded escrow when delivery monitoring stops after admission", async () => {
+    const controller = new AbortController();
+    const prepared = await prepareTransfer({
+      tokenAddress: USDC,
+      recipientAddress: RECIPIENT_A,
+      amount: 100n,
+      publicClient: {} as any,
+      network,
+      resume: { ...VALID_RESUME, fromBlock: 1n },
+      abortSignal: controller.signal,
+    });
+    const receipt = signedAdmission({ escrowContract: SENDER });
+    globalThis.fetch = vi.fn().mockResolvedValue(
+      Response.json({ status: "admitted", admissionReceipt: receipt }),
+    );
+    const completion = prepared.complete({ account: { address: SENDER } } as any);
+    await expect(completion.next()).resolves.toMatchObject({ value: { step: "signal" } });
+    controller.abort();
+    await expect(completion.next()).rejects.toMatchObject({
+      code: "TRANSFER_ABORTED",
+      escrowAddress: VALID_RESUME.escrowAddress,
+    });
+    expect(globalThis.fetch).toHaveBeenCalledOnce();
+  });
+
+  it("preserves a provider AbortError from a receipt read with its own cancellation", async () => {
+    const controller = new AbortController();
+    const failure = new DOMException("Provider transport closed", "AbortError");
+    const getTransactionReceipt = vi.fn(async () => {
+      controller.abort(new Error("View closed"));
+      throw failure;
+    });
+    const prepared = await prepareTransfer({
+      tokenAddress: USDC, recipientAddress: RECIPIENT_A, amount: 100n,
+      publicClient: { getTransactionReceipt } as any, network, resume: VALID_RESUME,
+      abortSignal: controller.signal,
+    });
+    globalThis.fetch = vi.fn().mockResolvedValue(Response.json({
+      status: "admitted", admissionReceipt: signedAdmission({ escrowContract: SENDER }),
+    }));
+    const completion = prepared.complete({ account: { address: SENDER } } as any);
+    await expect(completion.next()).resolves.toMatchObject({ value: { step: "signal" } });
+    await expect(completion.next()).rejects.toBe(failure);
+    expect(getTransactionReceipt).toHaveBeenCalledOnce();
+  });
+
+  const viewClosed = new Error("View closed");
+  it.each([
+    { label: "custom signal reason", failure: viewClosed, isAbort: true },
+    { label: "fetch AbortError", failure: new DOMException("Request aborted", "AbortError"), isAbort: true },
+    { label: "unrelated network error", failure: new TypeError("Connection lost"), isAbort: false },
+  ])("reports a $label from funded admission lookup", async ({ failure, isAbort }) => {
+    const controller = new AbortController();
+    const prepared = await prepareTransfer({
+      tokenAddress: USDC,
+      recipientAddress: RECIPIENT_A,
+      amount: 100n,
+      publicClient: {} as any,
+      network,
+      resume: VALID_RESUME,
+      abortSignal: controller.signal,
+    });
+    globalThis.fetch = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      expect(init?.signal).toBe(controller.signal);
+      controller.abort(viewClosed);
+      throw failure;
+    });
+    const completion = prepared.complete({ account: { address: SENDER } } as any);
+    if (isAbort) {
+      await expect(completion.next()).rejects.toMatchObject({
+        code: "TRANSFER_ABORTED",
+        escrowAddress: VALID_RESUME.escrowAddress,
+        cause: failure,
+      });
+    } else {
+      await expect(completion.next()).rejects.toBe(failure);
+    }
+    expect(globalThis.fetch).toHaveBeenCalledOnce();
+  });
+
   it("resumes an admitted request without recertifying or re-encrypting after quote expiry", async () => {
     const prepared = await prepareTransfer({ tokenAddress: USDC, recipientAddress: RECIPIENT_A,
       amount: 100n, publicClient: {} as any, network, resume: VALID_RESUME });
