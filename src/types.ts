@@ -77,11 +77,9 @@ export interface FeeEstimate {
 }
 
 /**
- * Display-only fees for a transfer with no committed sender. Carries the same
- * API-authored economics and wallet gas as a quoted transfer, but omits every
- * deployable field. Re-quote with `prepareTransfer` once a wallet is
- * connected: the sender is committed into the real quote, so a preview can
- * never be executed.
+ * Unsigned fee and funding estimates for display before a wallet connects.
+ * `prepareTransfer` requests a new, sender-bound quote using current gas and
+ * asset prices. Review the signed quote before approving the transfer.
  */
 export interface TransferPreview {
   serviceFee: AssetAmount;
@@ -100,15 +98,19 @@ export interface TransferPreview {
   msgValue: bigint;
   assetRequirements: AssetRequirement[];
   /**
-   * Fleet capacity to settle every batch row. Absent for single escrows.
-   * `prepareTransfer` is refused unless `solvable` is `true`.
+   * Capacity at preview time for the requested batch. Single escrows omit this
+   * field. The API checks capacity again before signing a batch quote.
    */
   capacity?: BatchCapacity;
 }
 
 /** Snapshot of fresh node EOA capacity for one batch. */
 export interface BatchCapacity {
-  /** `true` settles, `false` cannot, `null` when reports cannot establish either. */
+  /**
+   * `true` if current node reports cover every row, `false` if they establish
+   * insufficient capacity, or `null` if they are inconclusive. Available
+   * capacity can change before delivery.
+   */
   solvable: boolean | null;
   activeNodeCount: number;
   reportingNodeCount: number;

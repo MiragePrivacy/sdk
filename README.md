@@ -1,61 +1,85 @@
 # @mirageprivacy/sdk
 
-TypeScript SDK for private transfers on the Mirage protocol. It requests API-authored pricing, deploys the exact quoted escrow, obtains a quote-bound execution approval, durably admits the encrypted Nomad Signal, and polls recipient transfers.
+Use the Mirage TypeScript SDK when a recipient needs USDC or USDT at an ordinary Ethereum address and you want to avoid publishing a direct payment from the sender’s wallet. The sender funds an escrow. A Nomad node pays the recipient from its own liquidity. The amounts and timing of both onchain transactions are public and can provide clues about their relationship.
 
-The API returns a signed admission receipt before its durable outbox delivers the request. Submission retries reuse the exact ciphertext; receipts bind its hash, the escrow and the quote commitment. `prepared.complete()` first looks up the original receipt using the saved escrow and quote commitment, so an already admitted resume needs no refreshed screening, quote, or approval. The SDK verifies receipt signatures against compliance keys in the verified network attestation. A node HTTP acknowledgement is not proof of execution.
+For a signed quote, the Mirage API receives the sender, assets, amounts and salted commitments to the participants. After funding, the API learns one address per screening request and can group those addresses by quote and deployment. The recipient-to-row mapping goes to the attested Nomad enclave in the encrypted signal. With a single recipient, the relationship can be inferred from the participant set. See the [SDK overview](https://docs.mirageprivacy.com/developers/sdk/overview/) and [supported tokens and networks](https://docs.mirageprivacy.com/learn/help/tokens-and-networks/).
 
-This client requires the matching durable-admission API, Nomad receipt verification/backlog, and per-reservation lease escrow artifact release. Publish those services before releasing this SDK and updating the frontend dependency. Previously funded contracts with the old renewable lease are not migrated by a client upgrade.
+The API signs an admission receipt when it accepts the encrypted request for delivery. The version 2 receipt binds the chain, escrow, quote commitment, ciphertext hash and acceptance time. The SDK verifies the signature against the attested compliance keys. On resume, `prepared.complete()` looks up the original receipt before requesting approval again. Recipient delivery is observed separately onchain.
 
 ## Install
 
+Install this revision and its `viem` peer dependency for the API and Nomad releases that use version 2 pricing authorizations. This is the revision used by the Ethereum app. [Participant commitment change](https://github.com/MiragePrivacy/sdk/pull/47)
+
 ```sh
-npm install @mirageprivacy/sdk viem
+npm install 'git+https://github.com/MiragePrivacy/sdk.git#e9916f6e7ecdc9c701064646142429f498f4f7dd' viem
 ```
 
-`viem` is a peer dependency.
+Match the SDK to both the pricing authorization used before execution and the admission receipt returned after the encrypted request is accepted. Version 1 admission receipts signed the funding-based deadlines `executeUntil` and `redeemUntil`. Version 2 receipts omit those fields. Each receipt verifier accepts its own version.
 
-## Quick start
+| Client | Recipient disclosure to the API | Admission receipt |
+| --- | --- | --- |
+| Published npm `@mirageprivacy/sdk@0.6.1` | Recipient addresses in signed quote rows, separate screening requests during preparation | Version 1 |
+| Source revision `a70f3f0` | Recipient addresses in signed quote rows and the post-funding approval request | Version 1 |
+| Source revisions `13c8631` and `43b9780` | Recipient addresses in signed quote rows and the post-funding approval request | Version 2 |
+| Source revision `2b42cc7` | Recipient addresses in signed quote rows, individual post-funding screening requests and the final approval request | Version 2 |
+| Source revision `e9916f6` (command above) | Individual post-funding screening requests open commitments from the quote. Final approval carries the deployment and quote reference | Version 2 |
+
+A funded escrow keeps the refund rules of its deployed contract. For a historical escrow with a funding-based 30-minute window, pass `refundPolicy: "fixed-window"` to `getEscrowStatus`. For a per-reservation lease escrow, the default checks whether a node has a live reservation. See [Cancellation](#cancellation).
+
+## Prepare a USDC payment on Ethereum
+
+Use `previewTransfer` to estimate fees while the sender edits the payment. When the sender is ready to request a signed quote, call the function below with the wallet’s EIP-1193 provider, the recipient address, and a decimal USDC amount such as `"12.50"`. Ethereum USDC amounts must be exact multiples of `0.000001` USDC. The SDK rejects a zero or invalid recipient address, the funding wallet as a recipient, and identical asset, recipient and amount rows within a batch.
 
 ```ts
-import { networks, prepareTransfer, getTokenMetadata, getTokenBalance } from "@mirageprivacy/sdk";
-import { createPublicClient, createWalletClient, http, custom, parseUnits, formatUnits } from "viem";
+import { networks, prepareTransfer } from "@mirageprivacy/sdk";
+import {
+  createPublicClient, createWalletClient, custom, formatUnits, http, isAddressEqual, parseUnits,
+  type Address, type EIP1193Provider,
+} from "viem";
 import { mainnet } from "viem/chains";
 
+const USDC = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48";
+const USDC_DECIMALS = 6;
 const publicClient = createPublicClient({ chain: mainnet, transport: http() });
-const walletClient = createWalletClient({ chain: mainnet, transport: custom(window.ethereum) });
 
-const TOKEN = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"; // USDC
-const RECIPIENT = "0x...";
-
-const token = await getTokenMetadata(TOKEN, publicClient);
-const balance = await getTokenBalance(TOKEN, walletClient.account.address, publicClient);
-const amount = parseUnits("100", token.decimals);
-
-// 1. Preview fees
-const prepared = await prepareTransfer({
-  tokenAddress: TOKEN,
-  recipientAddress: RECIPIENT,
-  amount,
-  walletClient,
-  publicClient,
-  network: networks.ethereum,
-});
-
-console.log(
-  `Service fee: ${formatUnits(prepared.fees.serviceFee.amount, token.decimals)} ${token.symbol}`,
-);
-
-// 2. Execute transfer
-for await (const event of prepared.execute()) {
-  switch (event.step) {
-    case "fees":    console.log("Fees calculated");                          break;
-    case "approve": console.log(`Approved: ${event.hash}`);                  break;
-    case "deploy":  console.log(`Escrow: ${event.escrowAddress}`);           break;
-    case "signal":  console.log(`Signal sent: ${event.response}`);           break;
-    case "complete": console.log(`Delivered ${event.transfers.length} row(s)`); break;
+export async function quoteUsdcPayment(
+  provider: EIP1193Provider,
+  recipient: Address,
+  amountInUsdc: string,
+) {
+  const fraction = amountInUsdc.split(".")[1] ?? "";
+  if (/[1-9]/.test(fraction.slice(USDC_DECIMALS))) {
+    throw new Error("Enter an amount in whole multiples of 0.000001 USDC.");
   }
+  const amount = parseUnits(amountInUsdc, USDC_DECIMALS);
+  if (amount <= 0n) throw new Error("Enter a positive USDC amount.");
+
+  const [account] = await provider.request({ method: "eth_requestAccounts" });
+  if (!account) throw new Error("Connect a wallet to prepare a payment.");
+
+  if (isAddressEqual(account, recipient)) {
+    throw new Error("Choose a recipient other than the funding wallet.");
+  }
+
+  const walletClient = createWalletClient({ account, chain: mainnet, transport: custom(provider) });
+  if (await walletClient.getChainId() !== mainnet.id) {
+    throw new Error("Switch the wallet to Ethereum mainnet.");
+  }
+
+  const prepared = await prepareTransfer({
+    tokenAddress: USDC,
+    recipientAddress: recipient,
+    amount,
+    walletClient,
+    publicClient,
+    network: networks.ethereum,
+  });
+
+  return { prepared, serviceFeeInUsdc: formatUnits(prepared.fees.serviceFee.amount, USDC_DECIMALS) };
 }
 ```
+
+Show the recipient, amount, and quoted fee. After the sender confirms, iterate over `prepared.execute()` to request the wallet transactions and track delivery. Save `event.secrets` in private, durable storage when the SDK yields the `deploy` event so you can resume after a reload. The [transfer guide](https://docs.mirageprivacy.com/developers/sdk/transfers/) shows the event loop and recovery data.
 
 ## Staged execution
 
@@ -79,7 +103,7 @@ while (true) {
     checkpoint = next.value;
     break;
   }
-  console.log(next.value.hash);
+  if (next.value.step === "approve") console.log(next.value.hash);
 }
 
 // Deploy button. Persist `deployed.secrets` immediately.
@@ -139,16 +163,17 @@ now requires an API server with the proxy configured.
 1. **fees** - Public API service fee and exact funding requirements
 2. **approve** - One exact approval per ERC-20 funding asset
 3. **deploy** - Exact API-quoted escrow deployment
-4. **screening** - `status: "screening"` with progress as each unique participant passes (`completed` of `total`). `status: "skipped"` means the API does not screen this chain and does not count toward `completed`
+4. **screening** - `completed` counts unique participants that passed out of `total`. A `skipped` status means the API skips this chain and does not increment the count.
 5. **compliance** - Execution approval bound to the deployment and quote
 6. **signal** - Minimal encrypted Signal envelope submission to Nomad
-7. **complete** - Transfer event observed on-chain
+7. **transfer** - A matching recipient payment observed onchain
+8. **complete** - Matching payments observed for all requested rows
 
-One ERC-20 row uses `EscrowERC20`, one native row uses `EscrowNativeZK`, and two or more rows use the ZK batch variant of `EscrowBatch`. The SDK commits to each delivery when preparing the transfer. Nomad later proves that each payment matches its commitment. The proof can settle the escrow without publishing which Ethereum transaction paid the recipient. The SDK’s `complete` event means the delivery was observed. Escrow reimbursement may happen later.
+One ERC-20 row uses `EscrowERC20`, one native row uses `EscrowNativeZK`, and two or more rows use the ZK batch variant of `EscrowBatch`. The SDK commits to each delivery when preparing the transfer. Nomad later proves that each payment matches its commitment. The proof can settle the escrow without publishing which Ethereum transaction paid the recipient. The SDK emits `complete` as soon as it has observed every row. At that point a block reorganization can still affect a payment. Applications that require Ethereum finality should wait for the reported payments to be finalized. Escrow reimbursement may happen later.
 
 ### Cancellation
 
-Pass an `AbortSignal` to cancel mid-transfer:
+Pass an `AbortSignal` to stop local execution and monitoring.
 
 ```ts
 const controller = new AbortController();
@@ -162,13 +187,15 @@ const prepared = await prepareTransfer({
 controller.abort();
 ```
 
-If aborted before any transactions are sent, `TransferAbortedError` is thrown with no `escrowAddress`. If aborted after escrow deployment, the error includes `escrowAddress` for manual recovery.
+Aborting stops local execution and monitoring. A submitted transaction continues onchain. On the revision pinned above, aborting an admission request can surface as a fetch error, and aborting delivery polling can yield a `TransferAbortedError` without an escrow address. After funding, use `escrowAddress` from the `TransferSecrets` saved at deployment to resume or check withdrawal eligibility. If the wallet response was interrupted before you saved the deploy event, use the [deployment recovery steps](#staged-execution).
 
-Aborting the SDK does not unlock funds on-chain. Escrows refund remaining funds whenever no node holds a live reservation lease: a bond blocks cancellation until it is collected or its lease expires. `getEscrowStatus({ escrowAddress, publicClient, selectorMapping })` reports the reservation at the latest chain block. Preserve the complete selector mapping returned for that deployment.
+Withdrawing the remaining funds requires an onchain transaction from the account that deployed the escrow. The SDK records this account in `deployed.secrets.senderAddress`. When someone reopens the transfer, compare the connected wallet address with the saved address using viem's `isAddressEqual` before offering withdrawal.
+
+`getEscrowStatus({ escrowAddress, publicClient, selectorMapping })` checks the reservation at the latest chain block. For a lease-based escrow, it reports `cancellable: true` when no node holds a live reservation. Preserve the complete selector mapping returned for that deployment.
 
 Escrows deployed while refunds also waited 30 minutes after funding (before per-reservation leases) need `refundPolicy: "fixed-window"`, which additionally checks the contract's collection deadline. That policy rejects failed deadline reads and reports an uninitialized deadline as ineligible.
 
-`cancelTransfer({ escrowAddress, publicClient, walletClient, account, selectorMapping })` simulates the user's exact withdrawal before asking the wallet to submit it, and uses the gas estimate plus 20% headroom. Status describes reservation and deadline eligibility; the simulation also checks the caller and remaining funds. A state change between simulation and inclusion can still cause a revert.
+`cancelTransfer({ escrowAddress, publicClient, walletClient, account, selectorMapping })` simulates the withdrawal from `account`, checking the caller's authority and the remaining funds. If the simulation succeeds, the SDK asks the wallet to submit the transaction with 20% gas headroom. A state change before inclusion can still cause a revert.
 
 ### Resuming a transfer
 
@@ -181,13 +208,23 @@ const prepared = await prepareTransfer({
 });
 
 for await (const event of prepared.execute()) {
-  // picks up from compliance/signal step
+  // Checks admission before resuming screening or monitoring delivery.
 }
 ```
+
+## Sharing transfer history with a workspace
+
+Workspace sharing is optional. Sending a payment with `prepareTransfer` does not upload its history. An app that enables sharing through `@mirageprivacy/sdk/workspaces` can upload an encrypted history record once the escrow deployment is mined. Workspace members with read access can see the recipients, assets, amounts, and transaction hashes, as well as the sender address when supplied. They can follow pending, failed, successful, and cancelled transfers. The history record omits the secrets needed to resume execution.
+
+For integrations upgrading from npm `0.6.1` to the source revision above, use `TransferHistory` and `transferHistory` in place of `CompletedHistory` and `completedHistory`. The helpers for parsing and merging that state are now `parseTransferHistory` and `mergeTransferHistory`. After `HistorySync.pull` decrypts and verifies a record, read the current transfer from `SyncedHistory.body.state`. Its sibling `log` records the status, time, and author key for each signed change. Older completed records have an empty log.
+
+When updating a cached signed record, use `mergeSignedHistory(cached, incoming)` to check that the new log extends the copy already seen. A reader syncing for the first time has no previous copy to compare. [History format and verification](https://github.com/MiragePrivacy/sdk/blob/a70f3f0df9655e753593ccf481b4991003d5d44c/src/workspaces/history.ts)
 
 ## Pricing
 
 All amounts are `bigint` in raw token units. Use viem's `parseUnits`/`formatUnits` at the boundary.
+
+For a batch payment, call `previewTransfer({ network, transfers })` before requesting a signed quote. Check `preview.capacity?.solvable`. A value of `true` means current node reports cover the batch, `false` means capacity is insufficient, and `null` means the reports are inconclusive. Single-payment previews omit `capacity`. The API checks capacity again when signing the quote. This field is available in the source revision above. [Batch capacity on transfer previews](https://github.com/MiragePrivacy/sdk/pull/45)
 
 ```ts
 const prepared = await prepareTransfer({ /* ... */ });
@@ -234,39 +271,29 @@ isNativeToken(NATIVE_TOKEN_ADDRESS); // true
 
 ## Service utilities
 
+Use `fetchNetworkStatus(networks.ethereum)` to verify the encryption key with
+the same attestation policy that the SDK uses for Ethereum transfers. It checks
+the Mirage enclave signer and minimum security version and rejects debug enclaves.
+
 ```ts
-import { fetchNetworkKey, fetchApiHealth, fetchTransferLimit } from "@mirageprivacy/sdk";
+import { fetchApiHealth, fetchNetworkStatus, fetchTransferLimit, networks } from "@mirageprivacy/sdk";
 
-// SGX attestation status, fetched through the API's nomad proxy at
-// {apiServer}/nomad/{chainId}. Nodes are not addressed directly.
-const key = await fetchNetworkKey("https://api.mirageprivacy.com", 1);
-// { publicKey, attested, debug, chainId, mrenclave?, mrsigner?, verification? }
+const network = networks.ethereum;
+const key = await fetchNetworkStatus(network);
+// key.verification includes the observed signer and enclave security version.
 
-// Tune the verification policy for a known hardened enclave release.
-const hardenedKey = await fetchNetworkKey("https://api.mirageprivacy.com", 1, {
-  verify: {
-    allowedTcbStatus: [
-      "UpToDate",
-      "SWHardeningNeeded",
-      "ConfigurationAndSWHardeningNeeded",
-    ],
-    allowedAdvisoryIds: ["INTEL-SA-00289", "INTEL-SA-00615"],
-    minimumIsvSvn: 2,
-  },
-});
-
-// Service health and transfer limits
-const health = await fetchApiHealth("https://api.mirageprivacy.com");
-// { status, version?, maxTransferUsd? }
-
-// Per-network transfer limit (USD)
-const limit = await fetchTransferLimit("https://api.mirageprivacy.com", 1);
-// "10000" | null | undefined
+const health = await fetchApiHealth(network.apiServer);
+const limit = await fetchTransferLimit(network.apiServer, network.chainId);
+// limit is a USD amount string, null, or undefined.
 ```
+
+For a stricter security-version floor, set `attestation.minimumIsvSvn` through
+`createNetworkConfig("ethereum", overrides)` and pass that network to
+`fetchNetworkStatus`. The other Ethereum attestation settings carry over.
 
 ## Error handling
 
-All SDK errors extend `MirageError`, which has a machine-readable `code` property:
+SDK-defined errors extend `MirageError` and carry a machine-readable `code`. Calls to the wallet, RPC provider, and fetch can also throw their own errors.
 
 ```ts
 import {
@@ -281,7 +308,7 @@ try {
   for await (const event of prepared.execute()) { /* ... */ }
 } catch (e) {
   if (e instanceof TransferAbortedError) {
-    // e.escrowAddress - set if deploy completed before abort
+    // Use the saved deployment if e.escrowAddress is absent.
   } else if (e instanceof TransferTimeoutError) {
     // Transfer event not observed within pollTimeout (default 2 min)
   } else if (e instanceof MirageError && e.code === "ACCOUNT_CHANGED") {
@@ -292,6 +319,7 @@ try {
   } else if (e instanceof ContractError) {
     // e.txHash
   }
+  throw e;
 }
 ```
 
@@ -309,16 +337,9 @@ UNLICENSED
 
 ### Screening and transfer admission
 
-Address screening is billed per address, so the API performs it only after the
-escrow is deployed and matched to its signed quote. The SDK sends one
-`POST /execution/screen` request per unique participant (the sender and every
-recipient), in random order and without stating roles, then requests
-`POST /execution/approve` without any participant addresses. Signed quotes carry
-a salted commitment per participant instead of addresses, and each screening
-request opens one of them. The recipient list is sent only inside the signal
-encrypted to Nomad's enclave. Decisions are stored with the quote, so retries and
-resumed transfers are not screened twice. A rejected address surfaces as a `403`
-after wallet funding and stops further screening.
+After funding, the SDK shuffles the sender and unique recipients. Each `POST /execution/screen` request sends one address and its salt with the deployment transaction hash and quote commitment. The API can associate these participants with the same payment. Signed quote rows contain assets and amounts, and transaction timing or a single recipient can help identify a row. Once screening passes, `POST /execution/approve` sends the deployment and quote references without participant addresses.
+
+The API reuses stored screening decisions for that quote. Temporary failures can cause retries. A rejection after funding stops new checks and prevents execution approval. On resume the SDK first checks for an existing admission receipt. An admitted transfer bypasses screening and approval.
 
 `fetchTransferPreflight(apiServer, { chainId, escrowType, signals })` accepts
 signals of `{ asset, execution_mode, amounts }`, without participant addresses.
@@ -326,14 +347,7 @@ It reports amount policy and capacity as a snapshot.
 Signed quotes repeat admission internally; a standalone preflight is not an
 execution authorization or a liquidity reservation.
 
-This SDK requires API and Nomad releases that use version 2 pricing
-authorizations. Release those first. Coordinate frontend #358 so fee display uses previews instead of signed
-transfer preparation. API #103 / SDK #15 change escrow constructors and need a
-separate rebase; retain the quote-bound screening coverage through that change.
-
-These requests reduce explicit role disclosure to screening. The existing signed
-pricing API still receives the full plan, and timing/IP metadata can correlate
-independent requests.
+Use a matching API and Nomad release before preparing new transfers with this SDK. An older quote cannot open the participant commitments required by the new protocol. An already admitted transfer can resume from its receipt. For an older funded escrow that was never admitted, check its [cancellation rules](#cancellation) before starting a new transfer.
 
 
 ### Early-access whitelist removal
