@@ -46,6 +46,7 @@ export async function submitSignal(params: SignalParams): Promise<string> {
     throw new MissingBlindingScalarError(params.escrowAddress);
   }
 
+  const onRequestError = fundedRequestErrorHandler(params);
   const signal = {
     escrowType: params.escrowType,
     escrowContract: params.escrowAddress,
@@ -72,7 +73,6 @@ export async function submitSignal(params: SignalParams): Promise<string> {
   // Reuse the exact ciphertext if a connection fails after durable admission.
   const body = JSON.stringify({ payload, executionApproval: params.executionApproval,
     seed: params.seed, escrowType: params.escrowType });
-  const onRequestError = fundedRequestErrorHandler(params);
   const request = () => fetch(`${nomadProxyUrl(params.apiServer, params.chainId)}/signal`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },

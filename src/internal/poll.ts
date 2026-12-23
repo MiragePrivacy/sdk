@@ -64,7 +64,6 @@ export async function* pollTransfers(params: {
   pollIntervalMs?: number;
   maxBlockRange?: bigint;
   signal?: AbortSignal;
-  escrowAddress?: Address;
 }): AsyncGenerator<DeliveredTransfer> {
   const {
     transfers,
@@ -75,7 +74,6 @@ export async function* pollTransfers(params: {
     maxBlockRange = DEFAULT_MAX_BLOCK_RANGE,
   } = params;
 
-  const abortContext = { escrowAddress: params.escrowAddress };
   const startBlock = params.fromBlock ?? (await publicClient.getBlockNumber());
   const deadline = Date.now() + timeout;
 
@@ -88,7 +86,7 @@ export async function* pollTransfers(params: {
   const scannedLogs = new Map<number, bigint>();
 
   while (pending.size > 0) {
-    checkAbort(signal, abortContext);
+    checkAbort(signal);
 
     if (Date.now() >= deadline) {
       throw new TransferTimeoutError(timeout);
@@ -204,7 +202,7 @@ export async function* pollTransfers(params: {
             // Only a fully-scanned window may be skipped on the next pass.
             from += maxBlockRange;
             scannedLogs.set(index, from);
-            checkAbort(signal, abortContext);
+            checkAbort(signal);
           }
 
           if (match) {
@@ -227,7 +225,7 @@ export async function* pollTransfers(params: {
         // dropping a request) must not fail the transfer: the signal is
         // already submitted and the node delivers regardless. Retry on the
         // next tick, still bounded by the deadline above.
-        checkAbort(signal, abortContext);
+        checkAbort(signal);
         if (error instanceof TransferTimeoutError) throw error;
         // A request the provider will reject every time must surface now
         // rather than be retried until the deadline yields a bare timeout.
